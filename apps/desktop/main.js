@@ -1,0 +1,502 @@
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, nativeImage, net, screen, shell } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const { homedir } = require('node:os');
+const { pathToFileURL } = require('node:url');
+
+const appId = 'com.resetwatch.desktop';
+const iconPath = path.join(__dirname, 'assets', 'icons', 'app-icon.png');
+const rendererPath = path.join(__dirname, 'renderer', 'index.html');
+const rendererUrl = pathToFileURL(rendererPath).href;
+const avatarLimit = 12 * 1024 * 1024;
+const packs = new Set(['pack1-chibi', 'pack2-purple', 'pack3-zip']);
+const targets = new Set(['codex', 'agy']);
+const dimensions = { card: { width: 376, height: 510 }, pill: { width: 296, height: 56 } };
+const defaults = {
+  windowMode: 'card',
+  pinMode: 'desktop',
+  clickThrough: false,
+  position: null,
+  skinPack: 'pack1-chibi',
+  opacity: 100,
+  pollIntervalMinutes: 3,
+  characterNames: { codex: 'GPT', agy: 'Gemini' },
+  proxyUrl: '',
+  notifications: true,
+  autoStart: false,
+  localCodexHint: false,
+  customAvatars: {}
+};
+
+let settings;
+let widget;
+let tray;
+let shared;
+let snapshot = null;
+let latestRequest = null;
+let pollTimer;
+let positionTimer;
+let quitting = false;
+let shortcutRegistered = false;
+let sync = { status: 'loading', lastSuccessAt: null };
+const avatarImages = {};
+const notificationWindows = new Set();
+
+function settingsPath() {
+  return path.join(app.getPath('userData'), 'settings.json');
+}
+
+function avatarPath(target) {
+  return path.join(app.getPath('userData'), 'custom-avatars', target + '.png');
+}
+
+function webUrl(value) {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  try {
+    const url = new URL(value);
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return url;
+  } catch {}
+  return null;
+}
+
+function settingPatch(patch) {
+  const result = {};
+  if (!patch || typeof patch !== 'object') return result;
+  if (Object.hasOwn(dimensions, patch.windowMode)) result.windowMode = patch.windowMode;
+  if (['desktop', 'top'].includes(patch.pinMode)) result.pinMode = patch.pinMode;
+  if (packs.has(patch.skinPack)) result.skinPack = patch.skinPack;
+  for (const key of ['clickThrough', 'notifications', 'autoStart', 'localCodexHint']) {
+    if (typeof patch[key] === 'boolean') result[key] = patch[key];
+  }
+  if (Number.isFinite(patch.opacity)) result.opacity = Math.min(100, Math.max(65, Math.round(patch.opacity)));
+  if (Number.isFinite(patch.pollIntervalMinutes)) {
+    result.pollIntervalMinutes = Math.min(1440, Math.max(1, Math.round(patch.pollIntervalMinutes)));
+  }
+  if (patch.characterNames && typeof patch.characterNames === 'object') {
+    result.characterNames = { ...(settings?.characterNames ?? defaults.characterNames) };
+    for (const target of targets) {
+      if (!Object.hasOwn(patch.characterNames, target)) continue;
+      const value = patch.characterNames[target];
+      const trimmed = typeof value === 'string' ? [...value.trim()].slice(0, 16).join('').trimEnd() : '';
+      result.characterNames[target] = trimmed || defaults.characterNames[target];
+    }
+  }
+  if (typeof patch.proxyUrl === 'string') {
+    const value = patch.proxyUrl.trim();
+    if (value && !webUrl(value)) throw new Error('代理地址须为有效的 HTTP 或 HTTPS 地址。');
+    result.proxyUrl = value;
+  }
+  return result;
+}
+
+function loadSettings() {
+  try {
+    const stored = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
+    const { position } = stored;
+    settings = { ...defaults, ...settingPatch(stored), customAvatars: {} };
+    if (Number.isSafeInteger(position?.x) && Number.isSafeInteger(position?.y)) settings.position = position;
+    for (const target of targets) {
+      if (stored.customAvatars?.[target] !== true) continue;
+      const image = nativeImage.createFromPath(avatarPath(target));
+      if (!image.isEmpty()) {
+        settings.customAvatars[target] = true;
+        avatarImages[target] = image.toDataURL();
+      }
+    }
+  } catch {
+    settings = { ...defaults, customAvatars: {} };
+  }
+}
+
+function writeFile(destination, contents) {
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  const temporary = destination + '.tmp';
+  fs.writeFileSync(temporary, contents);
+  fs.renameSync(temporary, destination);
+}
+
+function saveSettings(next = settings) {
+  writeFile(settingsPath(), JSON.stringify(next, null, 2));
+}
+
+function localCodexStatus() {
+  if (!settings.localCodexHint) return false;
+  try {
+    return fs.statSync(path.join(process.env.USERPROFILE || homedir(), '.codex', 'auth.json')).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function clientSettings() {
+  return { ...settings, customAvatars: { ...avatarImages }, localCodexConfigured: localCodexStatus() };
+}
+
+function send(channel, value) {
+  if (widget && !widget.isDestroyed()) widget.webContents.send(channel, value);
+}
+
+function sendSettings() {
+  send('settings:changed', clientSettings());
+}
+
+function clientSnapshot() {
+  if (!snapshot) return { snapshot, ...sync };
+  const now = Date.now();
+  const displaySnapshot = { ...snapshot };
+  for (const id of targets) {
+    const target = snapshot[id];
+    displaySnapshot[id] = { ...target, speechBubble: shared.formatTargetSpeechBubble(target, settings.characterNames[id], now) };
+  }
+  return { snapshot: displaySnapshot, ...sync };
+}
+
+function sendSnapshot() {
+  send('snapshot:changed', clientSnapshot());
+}
+
+function setAutoStart(enabled) {
+  if (process.platform !== 'win32') return;
+  const portable = app.isPackaged && process.env.PORTABLE_EXECUTABLE_FILE;
+  const executable = portable || process.execPath;
+  const args = app.isPackaged ? ['--hidden'] : [app.getAppPath(), '--hidden'];
+  app.setLoginItemSettings({ openAtLogin: enabled, path: executable, args });
+}
+
+function fitBounds(bounds) {
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const width = Math.min(bounds.width, area.width);
+  const height = Math.min(bounds.height, area.height);
+  return {
+    width, height,
+    x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - width)),
+    y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - height))
+  };
+}
+
+function resizeToMode(requestedHeight) {
+  const { width, height } = dimensions[settings.windowMode];
+  const current = widget.getBounds();
+  const nextHeight = settings.windowMode === 'card' && Number.isFinite(requestedHeight)
+    ? Math.max(height, Math.min(680, Math.ceil(requestedHeight)))
+    : height;
+  widget.setBounds(fitBounds({ x: current.x, y: current.y, width, height: nextHeight }));
+}
+
+function showWidget(focus = false) {
+  if (focus) {
+    widget.show();
+    widget.focus();
+  } else {
+    widget.showInactive();
+  }
+}
+
+function applyWindowSettings() {
+  const top = settings.pinMode === 'top';
+  widget.setAlwaysOnTop(top, 'floating');
+  widget.setSkipTaskbar(true);
+  widget.setIgnoreMouseEvents(settings.clickThrough, settings.clickThrough ? { forward: true } : undefined);
+}
+
+function updateSettings(patch) {
+  const previous = settings;
+  const next = { ...previous, ...settingPatch(patch) };
+  saveSettings(next);
+  settings = next;
+  if (previous.autoStart !== next.autoStart) setAutoStart(next.autoStart);
+  if (previous.windowMode !== next.windowMode) resizeToMode();
+  if (previous.pinMode !== next.pinMode || previous.clickThrough !== next.clickThrough) applyWindowSettings();
+  if (previous.pollIntervalMinutes !== next.pollIntervalMinutes) schedulePoll();
+  if (previous.proxyUrl !== next.proxyUrl) void refresh();
+  sendSettings();
+  if ([...targets].some((id) => previous.characterNames[id] !== next.characterNames[id])) sendSnapshot();
+  rebuildTray();
+  return clientSettings();
+}
+
+function runAction(action) {
+  return () => {
+    Promise.resolve().then(action).catch((error) => {
+      dialog.showErrorBox('ResetWatch', error.message);
+    });
+  };
+}
+
+function toggleMode() {
+  return updateSettings({ windowMode: settings.windowMode === 'card' ? 'pill' : 'card' });
+}
+
+function togglePin() {
+  return updateSettings({ pinMode: settings.pinMode === 'desktop' ? 'top' : 'desktop' });
+}
+
+function toggleClickThrough() {
+  return updateSettings({ clickThrough: !settings.clickThrough });
+}
+
+function openSettings() {
+  updateSettings({ windowMode: 'card', clickThrough: false });
+  showWidget(true);
+  send('settings:open');
+}
+
+function rebuildTray() {
+  if (!tray) return;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '立即刷新数据', click: runAction(refresh) },
+    { label: settings.windowMode === 'card' ? '切换迷你胶囊' : '切换完整卡片', click: runAction(toggleMode) },
+    { label: settings.pinMode === 'desktop' ? '置顶悬浮' : '贴靠桌面', click: runAction(togglePin) },
+    {
+      label: '鼠标穿透锁定', type: 'checkbox', checked: settings.clickThrough,
+      ...(shortcutRegistered ? { accelerator: 'Ctrl+Shift+L' } : {}),
+      click: runAction(toggleClickThrough)
+    },
+    { label: '开机自启动', type: 'checkbox', checked: settings.autoStart, click: runAction(() => updateSettings({ autoStart: !settings.autoStart })) },
+    { label: '打开设置 / 切换皮肤', click: runAction(openSettings) },
+    { type: 'separator' },
+    { label: '退出 ResetWatch', click: () => app.quit() }
+  ]));
+}
+
+function rememberPosition() {
+  clearTimeout(positionTimer);
+  if (!widget || widget.isDestroyed()) return;
+  const [x, y] = widget.getPosition();
+  if (settings.position?.x === x && settings.position?.y === y) return;
+  const next = { ...settings, position: { x, y } };
+  try {
+    saveSettings(next);
+    settings = next;
+  } catch (error) {
+    console.warn('无法保存 ResetWatch 窗口位置', error.code);
+  }
+}
+
+function createWidget() {
+  const size = dimensions[settings.windowMode];
+  const area = screen.getPrimaryDisplay().workArea;
+  const position = settings.position || {
+    x: area.x + area.width - size.width - 22,
+    y: area.y + area.height - size.height - 22
+  };
+  widget = new BrowserWindow({
+    ...fitBounds({ ...size, ...position }),
+    title: 'ResetWatch',
+    icon: iconPath,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    hasShadow: false,
+    skipTaskbar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+
+  applyWindowSettings();
+  widget.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  widget.webContents.on('will-navigate', (event) => event.preventDefault());
+  widget.on('move', () => {
+    clearTimeout(positionTimer);
+    positionTimer = setTimeout(rememberPosition, 350);
+  });
+  widget.on('close', (event) => {
+    rememberPosition();
+    if (quitting) return;
+    event.preventDefault();
+    widget.hide();
+  });
+  widget.once('ready-to-show', () => {
+    if (!process.argv.includes('--hidden')) showWidget();
+  });
+  void widget.loadFile(rendererPath);
+}
+
+function openExternal(value) {
+  const url = webUrl(value);
+  if (!url) return false;
+  return shell.openExternal(url.href).then(() => true);
+}
+
+function alertReset({ targetId, reset, isScheduled }) {
+  if (!Notification.isSupported()) return;
+  const platform = targetId === 'agy' ? 'AGY' : 'Codex';
+  const name = settings.characterNames[targetId];
+  const body = reset.textZh || reset.text || '点击查看原帖';
+  const notice = new Notification({
+    title: `${name} · ${platform} ${isScheduled ? '已预告重置' : '已重置额度'}`,
+    body: String(body).slice(0, 200),
+    icon: iconPath
+  });
+  notificationWindows.add(notice);
+  const release = () => notificationWindows.delete(notice);
+  notice.once('close', release);
+  notice.once('failed', release);
+  notice.once('click', () => {
+    release();
+    void Promise.resolve(openExternal(reset.url)).catch(() => {});
+  });
+  notice.show();
+}
+
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  if (!quitting) pollTimer = setTimeout(refresh, settings.pollIntervalMinutes * 60_000);
+}
+
+function refresh() {
+  const proxyUrl = settings.proxyUrl;
+  if (latestRequest?.proxyUrl === proxyUrl) return latestRequest.promise;
+  clearTimeout(pollTimer);
+  const request = { proxyUrl };
+  latestRequest = request;
+  sync = { ...sync, status: snapshot ? 'refreshing' : 'loading' };
+  sendSnapshot();
+  request.promise = Promise.resolve().then(async () => {
+    try {
+      const fetchImpl = (input, init) => net.fetch(input, init);
+      const next = await shared.fetchUnifiedSnapshot({ proxyUrl, fetchImpl });
+      if (latestRequest !== request || quitting) return;
+      const previous = snapshot;
+      const unavailable = [...targets].filter((target) => !next[target].ok);
+      snapshot = { ...next };
+      for (const target of unavailable) {
+        if (previous?.[target]?.ok) snapshot[target] = previous[target];
+      }
+      sync = {
+        status: ['online', 'partial', 'offline'][unavailable.length],
+        unavailable,
+        lastSuccessAt: unavailable.length < targets.size ? new Date().toISOString() : sync.lastSuccessAt
+      };
+      if (previous && settings.notifications) {
+        for (const event of shared.detectNewResets(previous, next)) alertReset(event);
+      }
+    } catch {
+      if (latestRequest === request) sync = { ...sync, status: 'offline', unavailable: [...targets] };
+    } finally {
+      if (latestRequest === request) {
+        latestRequest = null;
+        sendSnapshot();
+        sendSettings();
+        schedulePoll();
+      }
+    }
+  });
+  return request.promise;
+}
+
+function saveAvatar(target, buffer) {
+  if (!targets.has(target) || buffer.length > avatarLimit) throw new Error('请选择 12 MB 以内的图片。');
+  const image = nativeImage.createFromBuffer(buffer);
+  if (image.isEmpty()) throw new Error('无法读取这张图片。');
+  const { width, height } = image.getSize();
+  const scaled = Math.max(width, height) <= 384 ? image : image.resize(width >= height ? { width: 384 } : { height: 384 });
+  writeFile(avatarPath(target), scaled.toPNG());
+  const next = { ...settings, customAvatars: { ...settings.customAvatars, [target]: true } };
+  saveSettings(next);
+  settings = next;
+  avatarImages[target] = scaled.toDataURL();
+  sendSettings();
+  return clientSettings();
+}
+
+function resetAvatar(target) {
+  if (!targets.has(target)) throw new Error('未知角色。');
+  const next = { ...settings, customAvatars: { ...settings.customAvatars } };
+  delete next.customAvatars[target];
+  saveSettings(next);
+  settings = next;
+  delete avatarImages[target];
+  sendSettings();
+  return clientSettings();
+}
+
+function registerIpc() {
+  const handle = (channel, handler) => ipcMain.handle(channel, (event, ...args) => {
+    if (event.sender !== widget.webContents || event.senderFrame?.url !== rendererUrl) {
+      throw new Error('无法识别请求窗口。');
+    }
+    return handler(...args);
+  });
+  handle('state:get', () => ({ settings: clientSettings(), ...clientSnapshot() }));
+  handle('snapshot:refresh', refresh);
+  handle('settings:update', updateSettings);
+  handle('window:mode', (windowMode) => updateSettings({ windowMode }));
+  handle('window:resize', resizeToMode);
+  handle('window:hide', () => { rememberPosition(); widget.hide(); });
+  handle('window:pin', togglePin);
+  handle('window:clickThrough', toggleClickThrough);
+  handle('link:open', openExternal);
+  handle('avatar:reset', resetAvatar);
+  handle('avatar:pick', async (target) => {
+    if (!targets.has(target)) throw new Error('未知角色。');
+    const response = await dialog.showOpenDialog(widget, {
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }]
+    });
+    if (response.canceled) return null;
+    const [file] = response.filePaths;
+    const format = path.extname(file).slice(1).toLowerCase().replace(/^jpg$/, 'jpeg');
+    if (!['png', 'jpeg', 'webp', 'gif'].includes(format)) throw new Error('请选择 PNG、JPEG、WebP 或 GIF 图片。');
+    return 'data:image/' + format + ';base64,' + (await readAvatar(file)).toString('base64');
+  });
+  handle('avatar:saveDropped', (target, dataUrl) => {
+    if (typeof dataUrl !== 'string' || dataUrl.length > Math.ceil(avatarLimit / 3) * 4 + 64) {
+      throw new Error('请选择 12 MB 以内的图片。');
+    }
+    const image = /^data:image\/(?:png|jpeg|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(dataUrl);
+    if (!image) throw new Error('请选择 PNG、JPEG、WebP 或 GIF 图片。');
+    return saveAvatar(target, Buffer.from(image[1], 'base64'));
+  });
+}
+
+async function readAvatar(file) {
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const buffer = Buffer.alloc(avatarLimit + 1);
+    const { bytesRead } = await handle.read(buffer);
+    if (bytesRead > avatarLimit) throw new Error('请选择 12 MB 以内的图片。');
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.setName('ResetWatch');
+  app.setAppUserModelId(appId);
+  app.on('second-instance', () => { if (widget) showWidget(true); });
+  app.on('before-quit', () => {
+    quitting = true;
+    clearTimeout(pollTimer);
+    rememberPosition();
+    globalShortcut.unregisterAll();
+  });
+  app.whenReady().then(async () => {
+    const sharedEntry = app.isPackaged
+      ? path.join(process.resourcesPath, 'shared', 'src', 'index.js')
+      : path.join(__dirname, '..', '..', 'packages', 'shared', 'src', 'index.js');
+    shared = await import(pathToFileURL(sharedEntry).href);
+    loadSettings();
+    registerIpc();
+    createWidget();
+    tray = new Tray(path.join(__dirname, 'assets', 'icons', 'tray-icon.png'));
+    tray.setToolTip('ResetWatch');
+    tray.on('click', () => showWidget(true));
+    shortcutRegistered = globalShortcut.register('Ctrl+Shift+L', runAction(toggleClickThrough));
+    rebuildTray();
+    screen.on('display-metrics-changed', () => resizeToMode(widget.getBounds().height));
+    screen.on('display-removed', () => resizeToMode(widget.getBounds().height));
+    void refresh();
+  });
+}

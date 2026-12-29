@@ -1,0 +1,26 @@
+{
+  "name": "resetwatch-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ResetWatch — Dual-platform quota reset monitor widget for OpenAI Codex (Tibo) and Google Antigravity (Mohan)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Oth1nus/QResetWatch_GPT-Gemini.git"
+  },
+  "homepage": "https://github.com/Oth1nus/QResetWatch_GPT-Gemini#readme",
+  "author": "Zu Liao (Oth1nus)",
+  "workspaces": [
+    "packages/shared",
+    "apps/desktop",
+    "apps/worker"
+  ],
+  "scripts": {
+    "test": "npm test --workspace=packages/shared",
+    "desktop": "npm start --workspace=apps/desktop",
+    "desktop:build": "npm run build --workspace=apps/desktop",
+    "worker:dev": "npm run dev --workspace=apps/worker"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

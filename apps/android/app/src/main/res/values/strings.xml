@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ResetWatch</string>
+    <string name="widget_loading">✦ ResetWatch</string>
+    <string name="widget_4x2">ResetWatch · 4×2 双角色卡片</string>
+    <string name="widget_4x1">ResetWatch · 4×1 迷你胶囊</string>
+    <string name="widget_2x2">ResetWatch · 2×2 紧凑双排</string>
+</resources>

@@ -1,0 +1,38 @@
+{
+  "name": "@resetwatch/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows desktop widget for tracking public quota resets for OpenAI Codex and Google Antigravity.",
+  "author": "Zu Liao (Oth1nus)",
+  "main": "main.js",
+  "scripts": {
+    "start": "node scripts/launch.js",
+    "build": "electron-builder --win",
+    "build:portable": "electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.resetwatch.desktop",
+    "productName": "ResetWatch",
+    "files": ["main.js", "preload.js", "renderer/**", "assets/**"],
+    "extraResources": [
+      {
+        "from": "../../packages/shared",
+        "to": "shared",
+        "filter": ["package.json", "src/**"]
+      }
+    ],
+    "win": {
+      "icon": "assets/icons/app-icon.ico",
+      "target": [
+        { "target": "portable", "arch": ["x64"] }
+      ]
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-Portable.${ext}"
+    }
+  }
+}

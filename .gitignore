@@ -1,0 +1,39 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+out/
+coverage/
+.kotlin/
+.gradle/
+.wrangler/
+.tmp-refs/
+
+# Local IDE, SDK and credentials
+.idea/
+.vscode/
+local.properties
+*.iml
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.key
+*.pem
+keystore.properties
+signing.properties
+
+# Packaged apps and local OS files
+*.apk
+*.aab
+*.exe
+*.msi
+*.log
+.DS_Store
+Thumbs.db

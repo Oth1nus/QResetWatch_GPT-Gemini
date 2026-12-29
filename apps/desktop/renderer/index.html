@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+  <title>ResetWatch</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main id="card-view" class="widget glass">
+    <header class="heading drag">
+      <div class="brand"><span class="emblem" aria-hidden="true">✦</span><h1>ResetWatch</h1><span class="sync-dot" id="sync-dot" aria-hidden="true"></span></div>
+      <div class="actions">
+        <button id="pin" type="button" title="切换置顶悬浮">贴桌面</button>
+        <button id="mini" type="button" title="切换迷你胶囊">胶囊</button>
+        <button id="refresh" class="icon" type="button" title="立即刷新" aria-label="立即刷新">↻</button>
+        <button id="settings-toggle" class="icon" type="button" title="设置" aria-label="设置" aria-expanded="false">⚙</button>
+        <button id="hide" class="icon" type="button" title="隐藏到托盘" aria-label="隐藏到托盘">–</button>
+      </div>
+    </header>
+    <div id="cards" class="cards"></div>
+    <footer class="widget-footer">
+      <div class="sync-copy"><span id="sync-copy" aria-live="polite">正在同步…</span><span id="active-interval">每3分钟</span><span id="local-codex" hidden>本地 Codex 配置已就绪</span></div>
+      <button id="history-toggle" type="button" aria-expanded="false">重置记录 <span aria-hidden="true">⌄</span></button>
+    </footer>
+    <div id="drawer" class="drawer" hidden>
+      <div class="tabs" role="tablist" aria-label="挂件详情">
+        <button id="history-tab" type="button" role="tab" aria-controls="history-panel" aria-selected="true">重置记录</button>
+        <button id="settings-tab" type="button" role="tab" aria-controls="settings-panel" aria-selected="false">设置</button>
+      </div>
+      <section id="history-panel" class="drawer-panel" role="tabpanel" aria-labelledby="history-tab">
+        <label class="history-filter">来源
+          <select id="history-filter"><option value="all">全部</option><option value="codex">Codex · Tibo</option><option value="agy">AGY · Mohan</option></select>
+        </label>
+        <div id="timeline"></div>
+      </section>
+      <section id="settings-panel" class="drawer-panel" role="tabpanel" aria-labelledby="settings-tab" hidden>
+        <section class="settings-group" aria-labelledby="appearance-heading">
+          <h3 id="appearance-heading">角色称呼与头像</h3>
+          <form id="character-form" class="character-form">
+            <fieldset>
+              <legend>角色昵称（自称）</legend>
+              <div class="name-fields">
+                <label>Codex 角色名<input id="name-codex" type="text" value="GPT" placeholder="GPT" autocomplete="off"></label>
+                <label>AGY 角色名<input id="name-agy" type="text" value="Gemini" placeholder="Gemini" autocomplete="off"></label>
+              </div>
+              <div class="setting form-actions"><button class="primary" type="submit">保存</button><button id="reset-names" type="button">恢复默认</button></div>
+            </fieldset>
+          </form>
+          <div class="setting avatar-setting"><span>Codex 头像</span><button type="button" data-pick="codex">上传</button><button type="button" data-reset="codex">恢复头像</button></div>
+          <div class="setting avatar-setting"><span>AGY 头像</span><button type="button" data-pick="agy">上传</button><button type="button" data-reset="agy">恢复头像</button></div>
+          <fieldset class="skins">
+            <legend>角色套装</legend>
+            <label><input type="radio" name="skinPack" value="pack1-chibi"> 套装 1 · Q 版双角色（随状态变换表情）</label>
+            <label><input type="radio" name="skinPack" value="pack2-purple"> 套装 2 · 白龙与紫色小猫</label>
+            <label><input type="radio" name="skinPack" value="pack3-zip"> 套装 3 · ZipZipPipe 原版双 Q</label>
+          </fieldset>
+        </section>
+        <section class="settings-group" aria-labelledby="refresh-heading">
+          <h3 id="refresh-heading">自动刷新频率</h3>
+          <div class="presets" role="group" aria-label="预设刷新间隔">
+            <button type="button" data-interval="1" aria-label="1 分钟" aria-pressed="false">1m</button>
+            <button type="button" data-interval="3" aria-label="3 分钟" aria-pressed="true">3m</button>
+            <button type="button" data-interval="5" aria-label="5 分钟" aria-pressed="false">5m</button>
+            <button type="button" data-interval="10" aria-label="10 分钟" aria-pressed="false">10m</button>
+            <button type="button" data-interval="30" aria-label="30 分钟" aria-pressed="false">30m</button>
+          </div>
+          <form id="poll-form" class="setting" novalidate>
+            <label for="poll-interval">自定义</label>
+            <input id="poll-interval" type="number" min="1" max="1440" step="1" value="3" required aria-describedby="poll-error">
+            <span>分钟</span><button class="primary" type="submit">应用</button>
+          </form>
+          <p id="poll-error" class="field-error" role="alert" hidden></p>
+        </section>
+        <section class="settings-group" aria-labelledby="system-heading">
+          <h3 id="system-heading">外观与系统</h3>
+          <label class="setting" for="opacity">挂件透明度 <input id="opacity" type="range" min="65" max="100" value="100"><output id="opacity-value" for="opacity">100%</output></label>
+          <label class="toggle"><input id="notifications" type="checkbox"> 重置时显示 Windows 通知</label>
+          <label class="toggle"><input id="auto-start" type="checkbox"> 开机自启动</label>
+          <label class="toggle"><input id="local-hint" type="checkbox"> 显示本地 Codex 配置提示</label>
+          <form id="proxy-form" class="proxy">
+            <label for="proxy-url">Cloudflare Worker 代理</label>
+            <div class="setting"><input id="proxy-url" type="url" placeholder="https://…"><button type="submit">保存</button></div>
+          </form>
+          <nav class="sources" aria-label="数据来源">
+            <a href="https://tibosay.com">tibosay.com</a>
+            <a href="https://didcodexreset.com">didcodexreset.com</a>
+            <a href="https://agyresets.com">agyresets.com</a>
+          </nav>
+        </section>
+      </section>
+    </div>
+    <div id="action-error" class="toast" role="alert" hidden></div>
+  </main>
+  <div id="pill-view" class="pill glass drag" hidden>
+    <div id="pill-targets" class="pill-targets"></div>
+    <button id="expand" type="button" class="icon" aria-label="展开完整卡片" title="展开完整卡片">↗</button>
+  </div>
+  <template id="target-card">
+    <article class="target">
+      <div class="target-main">
+        <button class="avatar" type="button"><img alt=""><span class="character-name" aria-hidden="true"></span><span class="drop-hint" aria-hidden="true">松开替换</span></button>
+        <div class="target-content">
+          <div class="identity"><h2></h2><span class="status"></span></div>
+          <div class="handle"></div>
+          <div class="metrics"><strong class="elapsed"></strong><span class="stats"></span></div>
+          <div class="progress" role="progressbar" aria-label="重置热度" aria-valuemin="0" aria-valuemax="100"><span></span></div>
+        </div>
+      </div>
+      <div class="scheduled" hidden></div>
+      <div class="quote"><a hidden></a><span></span></div>
+      <div class="target-footer"><span class="heatmap-label">近14天</span><div class="heatmap" aria-label="过去 14 天的重置次数"></div><a class="source"></a></div>
+    </article>
+  </template>
+</body>
+</html>
