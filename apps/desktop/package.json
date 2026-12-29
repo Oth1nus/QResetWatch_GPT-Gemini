@@ -1,6 +1,6 @@
 {
   "name": "@resetwatch/desktop",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Windows desktop widget for tracking public quota resets for OpenAI Codex and Google Antigravity.",
   "author": "Zu Liao (Oth1nus)",

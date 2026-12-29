@@ -3,6 +3,19 @@
 All notable changes to ResetWatch are documented here.
 This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.1] - 2026-12-29
+
+### Added
+
+- **Widget Scale Slider & Presets (Desktop)**: live `75%–135%` zoom slider plus `85% / 100% / 115%` presets in Settings, scaling both card and mini capsule smoothly.
+- **Side-by-Side Settings & History Window (Desktop)**: opens cleanly beside the main widget so skin swaps, avatar uploads, custom names, opacity, and scale preview live without covering the mascots.
+
+### Fixed
+
+- **Windows 11 Cross-Process Blur White Titlebar**: switched card and pill transparent windows to `focusable: false` (`WS_EX_NOACTIVATE`) with DPI-safe JS pointer dragging, completely eliminating DWM inactive white titlebar artifacts.
+- **Windows 125%/150% Fractional DPI Drag Growth**: replaced `setPosition()` with fixed-dimension `setBounds()` and locked `min/maxSize` so holding/dragging the widget never grows its window size.
+- **Left-Click Z-Order Raise**: clicking the non-focusable desktop widget immediately brings it above other normal windows via `moveTop()` without stealing keyboard focus.
+
 ## [1.1.0] - 2026-12-29
 
 ### Added

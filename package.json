@@ -1,6 +1,6 @@
 {
   "name": "resetwatch-monorepo",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "ResetWatch — Dual-platform quota reset monitor widget for OpenAI Codex (Tibo) and Google Antigravity (Mohan)",
   "repository": {
