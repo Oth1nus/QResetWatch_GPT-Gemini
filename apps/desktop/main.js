@@ -256,9 +256,26 @@ function syncWindowPositions() {
   for (const window of [cardWindow, pillWindow]) moveWindow(window, current.getBounds());
 }
 
+function resetPositionToPrimary() {
+  const area = screen.getPrimaryDisplay().workArea;
+  const size = scaledSize(settings.windowMode);
+  const pos = {
+    x: area.x + area.width - size.width - 22,
+    y: area.y + area.height - size.height - 22
+  };
+  for (const window of [cardWindow, pillWindow]) {
+    if (window && !window.isDestroyed()) moveWindow(window, pos);
+  }
+  if (settings.clickThrough) updateSettings({ clickThrough: false });
+  showWidget(true);
+  rememberPosition();
+}
+
 function showActiveWindow() {
   const window = activeWindow();
-  if (!widgetVisible || !readyWindows.has(window)) return;
+  if (!widgetVisible || !window || window.isDestroyed()) return;
+  if (!readyWindows.has(window) && !raiseOnShow) return;
+  window.webContents.setZoomFactor(settings.scale / 100);
   window.showInactive();
   if (raiseOnShow) window.moveTop();
   raiseOnShow = false;
@@ -358,6 +375,7 @@ function rebuildTray() {
     { label: '开机自启动', type: 'checkbox', checked: settings.autoStart, click: runAction(() => updateSettings({ autoStart: !settings.autoStart })) },
     { label: '打开设置 / 切换皮肤', click: runAction(() => openPanelFromTray('settings')) },
     { label: '重置记录', click: runAction(() => openPanelFromTray('history')) },
+    { label: '重置窗口到主屏', click: runAction(resetPositionToPrimary) },
     { type: 'separator' },
     { label: '退出 ResetWatch', click: () => app.quit() }
   ]));
@@ -466,11 +484,14 @@ function createWidget(view, position) {
     event.preventDefault();
     if (widget === activeWindow()) hideWidget();
   });
-  widget.once('ready-to-show', () => {
+  const markReady = () => {
+    if (readyWindows.has(widget)) return;
     widget.webContents.setZoomFactor(settings.scale / 100);
     readyWindows.add(widget);
     if (widget === activeWindow()) showActiveWindow();
-  });
+  };
+  widget.once('ready-to-show', markReady);
+  widget.webContents.once('did-finish-load', markReady);
   widget.webContents.on('did-finish-load', () => {
     widget.webContents.setZoomFactor(settings.scale / 100);
   });
@@ -541,10 +562,13 @@ function createPanel() {
     event.preventDefault();
     closePanel();
   });
-  panel.once('ready-to-show', () => {
+  const markPanelReady = () => {
+    if (readyWindows.has(panel)) return;
     readyWindows.add(panel);
     showPanel();
-  });
+  };
+  panel.once('ready-to-show', markPanelReady);
+  panel.webContents.once('did-finish-load', markPanelReady);
   loadView(panel, 'panel');
   return panel;
 }
