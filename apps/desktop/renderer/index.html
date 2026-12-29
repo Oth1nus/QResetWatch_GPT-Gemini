@@ -10,7 +10,7 @@
 </head>
 <body>
   <main id="card-view" class="widget glass" hidden>
-    <header class="heading drag">
+    <header class="heading">
       <div class="brand"><span class="emblem" aria-hidden="true">✦</span><h1>ResetWatch</h1><span class="sync-dot" id="sync-dot" aria-hidden="true"></span></div>
       <div class="actions">
         <button id="pin" type="button" title="切换置顶悬浮">贴桌面</button>
@@ -23,23 +23,24 @@
     <div id="cards" class="cards"></div>
     <footer class="widget-footer">
       <div class="sync-copy"><span id="sync-copy" aria-live="polite">正在同步…</span><span id="active-interval">每3分钟</span><span id="local-codex" hidden>本地 Codex 配置已就绪</span></div>
-      <button id="history-toggle" type="button" aria-expanded="false">重置记录 <span aria-hidden="true">⌄</span></button>
+      <button id="history-toggle" type="button" aria-expanded="false">重置记录</button>
     </footer>
-    <div id="drawer" class="drawer" hidden>
-      <div class="drawer-header">
+  </main>
+  <main id="panel-view" class="panel" hidden>
+      <header class="panel-header">
         <div class="tabs" role="tablist" aria-label="挂件详情">
           <button id="history-tab" type="button" role="tab" aria-controls="history-panel" aria-selected="true">重置记录</button>
           <button id="settings-tab" type="button" role="tab" aria-controls="settings-panel" aria-selected="false">设置</button>
         </div>
-        <button id="drawer-close" class="icon" type="button" title="返回卡片" aria-label="返回卡片">✕</button>
-      </div>
-      <section id="history-panel" class="drawer-panel" role="tabpanel" aria-labelledby="history-tab">
+        <button id="panel-close" class="icon" type="button" title="关闭面板" aria-label="关闭面板">✕</button>
+      </header>
+      <section id="history-panel" class="panel-content" role="tabpanel" aria-labelledby="history-tab">
         <label class="history-filter">来源
           <select id="history-filter"><option value="all">全部</option><option value="codex">Codex · Tibo</option><option value="agy">AGY · Mohan</option></select>
         </label>
         <div id="timeline"></div>
       </section>
-      <section id="settings-panel" class="drawer-panel" role="tabpanel" aria-labelledby="settings-tab" hidden>
+      <section id="settings-panel" class="panel-content" role="tabpanel" aria-labelledby="settings-tab" hidden>
         <section class="settings-group" aria-labelledby="appearance-heading">
           <h3 id="appearance-heading">角色称呼与头像</h3>
           <form id="character-form" class="character-form">
@@ -107,13 +108,12 @@
           </nav>
         </section>
       </section>
-    </div>
-    <div id="action-error" class="toast" role="alert" hidden></div>
   </main>
-  <div id="pill-view" class="pill glass drag" hidden>
+  <div id="pill-view" class="pill glass" hidden>
     <div id="pill-targets" class="pill-targets"></div>
     <button id="expand" type="button" class="icon" aria-label="展开完整卡片" title="展开完整卡片">↗</button>
   </div>
+  <div id="action-error" class="toast" role="alert" hidden></div>
   <template id="target-card">
     <article class="target">
       <div class="target-main">

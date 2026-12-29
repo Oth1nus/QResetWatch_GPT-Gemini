@@ -1,8 +1,9 @@
 const api = window.resetWatch;
 const byId = (id) => document.getElementById(id);
-const isCard = new URLSearchParams(location.search).get('view') !== 'pill';
-byId('card-view').hidden = !isCard;
-byId('pill-view').hidden = isCard;
+const requestedView = new URLSearchParams(location.search).get('view');
+const currentView = ['pill', 'panel'].includes(requestedView) ? requestedView : 'card';
+const isPanel = currentView === 'panel';
+byId(currentView + '-view').hidden = false;
 const views = {
   codex: { name: 'Codex · Tibo', handle: '@thsottiaux', short: 'Codex', mascot: 'gpt', source: 'https://tibosay.com' },
   agy: { name: 'AGY · Mohan', handle: '@_mohansolo', short: 'AGY', mascot: 'agy', source: 'https://agyresets.com' }
@@ -25,7 +26,6 @@ let state = { snapshot: null, status: 'loading' };
 let quota = null;
 let activeTab = null;
 let noticeTimer;
-let drawerOpen = false;
 let lastProxyUrl;
 let lastQuotaSyncUrl;
 
@@ -139,6 +139,7 @@ function makeTarget(id, view) {
   const pill = node('div', 'pill-target');
   const pillImage = node('img');
   pillImage.alt = '';
+  pillImage.draggable = false;
   const pillName = node('span', 'pill-name');
   const pillTime = node('strong');
   const pillCopy = node('div', 'pill-copy');
@@ -164,7 +165,7 @@ function makeTarget(id, view) {
   };
 }
 
-const elements = Object.fromEntries(Object.entries(views).map(([id, view]) => [id, makeTarget(id, view)]));
+const elements = isPanel ? {} : Object.fromEntries(Object.entries(views).map(([id, view]) => [id, makeTarget(id, view)]));
 
 function scheduleLabel(value) {
   const timestamp = Date.parse(value);
@@ -328,6 +329,10 @@ function renderTimeline() {
 }
 
 function renderSnapshot() {
+  if (isPanel) {
+    if (activeTab === 'history') renderTimeline();
+    return;
+  }
   for (const id of Object.keys(views)) updateTarget(id);
   const copy = {
     loading: '正在同步…',
@@ -343,25 +348,36 @@ function renderSnapshot() {
     : copy[state.status];
   byId('active-interval').textContent = `每${settings.pollIntervalMinutes}分钟`;
   byId('refresh').disabled = state.status === 'loading' || state.status === 'refreshing';
-  if (activeTab === 'history') renderTimeline();
 }
 
 function applyOpacity(value) {
+  if (isPanel) {
+    byId('opacity-value').textContent = value + '%';
+    return;
+  }
   document.documentElement.style.setProperty('--glass-alpha', String(value * .0088));
   document.documentElement.style.setProperty('--card-alpha', String(value * .0086));
-  byId('opacity-value').textContent = value + '%';
 }
 
 function renderSettings(next) {
   const previous = settings;
   settings = next;
-  byId('pin').textContent = next.pinMode === 'top' ? '已置顶' : '贴桌面';
-  byId('pin').setAttribute('aria-pressed', String(next.pinMode === 'top'));
-  byId('pin').title = next.pinMode === 'top' ? '切换贴靠桌面' : '切换置顶悬浮';
+  if (!isPanel) {
+    byId('pin').textContent = next.pinMode === 'top' ? '已置顶' : '贴桌面';
+    byId('pin').setAttribute('aria-pressed', String(next.pinMode === 'top'));
+    byId('pin').title = next.pinMode === 'top' ? '切换贴靠桌面' : '切换置顶悬浮';
+    byId('local-codex').hidden = !next.localCodexConfigured;
+    if (previous.opacity !== next.opacity) applyOpacity(next.opacity);
+    for (const id of Object.keys(views)) renderQuota(id);
+    renderSnapshot();
+    return;
+  }
   for (const radio of document.querySelectorAll('[name="skinPack"]')) radio.checked = radio.value === next.skinPack;
   for (const button of document.querySelectorAll('[data-reset]')) button.disabled = !next.customAvatars[button.dataset.reset];
-  byId('opacity').value = next.opacity;
-  applyOpacity(next.opacity);
+  if (previous.opacity !== next.opacity) {
+    byId('opacity').value = next.opacity;
+    applyOpacity(next.opacity);
+  }
   if (previous.pollIntervalMinutes !== next.pollIntervalMinutes) {
     byId('poll-interval').value = next.pollIntervalMinutes;
     setPollError('');
@@ -379,33 +395,57 @@ function renderSettings(next) {
   byId('notifications').checked = next.notifications;
   byId('auto-start').checked = next.autoStart;
   byId('local-hint').checked = next.localCodexHint;
-  byId('local-codex').hidden = !next.localCodexConfigured;
   byId('show-quota').checked = next.showQuota;
   if (lastQuotaSyncUrl !== next.quotaSyncUrl) {
     byId('quota-sync-url').value = next.quotaSyncUrl;
     lastQuotaSyncUrl = next.quotaSyncUrl;
   }
   byId('quota-sync-token').placeholder = next.quotaSyncTokenSet ? '已保存，留空保留' : '输入同步令牌';
-  for (const id of Object.keys(views)) renderQuota(id);
-  renderSnapshot();
-  renderDrawer();
 }
 
-function renderDrawer() {
-  byId('drawer').hidden = !activeTab;
+function chooseTab(name) {
+  activeTab = name;
   for (const tab of ['history', 'settings']) {
     const selected = tab === activeTab;
     byId(tab + '-tab').setAttribute('aria-selected', String(selected));
     byId(tab + '-tab').tabIndex = selected || !activeTab ? 0 : -1;
     byId(tab + '-panel').hidden = !selected;
-    byId(tab + '-toggle').setAttribute('aria-expanded', String(selected));
   }
   if (activeTab === 'history') renderTimeline();
 }
 
-function chooseTab(name) {
-  activeTab = name;
-  renderDrawer();
+function renderPanelState({ open, tab }) {
+  for (const name of ['history', 'settings']) {
+    byId(name + '-toggle').setAttribute('aria-expanded', String(open && tab === name));
+  }
+}
+
+function attachPointerDrag(element) {
+  let pointer;
+  element.addEventListener('pointerdown', (event) => {
+    if (pointer || event.button !== 0 || event.target.closest('button, a, input, select, label, summary, .avatar')) return;
+    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };
+    element.setPointerCapture(event.pointerId);
+  });
+  element.addEventListener('pointermove', (event) => {
+    if (pointer?.id !== event.pointerId) return;
+    if (!pointer.dragging) {
+      if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 3) return;
+      pointer.dragging = true;
+      element.classList.add('dragging');
+      void api.dragStart().catch(showError);
+    }
+    void api.dragMove().catch(showError);
+  });
+  const finish = (event) => {
+    if (pointer?.id !== event.pointerId) return;
+    if (pointer.dragging) {
+      element.classList.remove('dragging');
+      void api.dragEnd().catch(showError);
+    }
+    pointer = null;
+  };
+  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) element.addEventListener(name, finish);
 }
 
 function setPollError(message) {
@@ -441,19 +481,22 @@ byId('expand').addEventListener('click', run(() => api.setWindowMode('card')));
 byId('pill-view').addEventListener('dblclick', run(() => api.setWindowMode('card')));
 byId('refresh').addEventListener('click', run(api.refresh));
 byId('hide').addEventListener('click', run(api.minimizeToTray));
-byId('drawer-close').addEventListener('click', () => chooseTab(null));
+if (!isPanel) attachPointerDrag(currentView === 'card' ? document.querySelector('.heading') : byId('pill-view'));
+byId('panel-close').addEventListener('click', run(api.closePanel));
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && activeTab) chooseTab(null);
+  if (event.key === 'Escape' && isPanel) run(api.closePanel)();
 });
 for (const tab of ['history', 'settings']) {
-  byId(tab + '-toggle').addEventListener('click', () => chooseTab(activeTab === tab ? null : tab));
-  byId(tab + '-tab').addEventListener('click', () => chooseTab(tab));
+  byId(tab + '-toggle').addEventListener('click', run(() => api.openPanel(tab)));
+  byId(tab + '-tab').addEventListener('click', run(() => api.openPanel(tab)));
   byId(tab + '-tab').addEventListener('keydown', (event) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const selected = event.key === 'Home' ? 'history' : event.key === 'End' ? 'settings' : tab === 'history' ? 'settings' : 'history';
-    chooseTab(selected);
-    byId(selected + '-tab').focus();
+    run(async () => {
+      await api.openPanel(selected);
+      byId(selected + '-tab').focus();
+    })();
   });
 }
 byId('history-filter').addEventListener('change', renderTimeline);
@@ -466,7 +509,11 @@ document.querySelectorAll('[data-pick]').forEach((button) => {
 document.querySelectorAll('[data-reset]').forEach((button) => {
   button.addEventListener('click', run(() => api.resetCustomAvatar(button.dataset.reset)));
 });
-byId('opacity').addEventListener('input', () => applyOpacity(Number(byId('opacity').value)));
+byId('opacity').addEventListener('input', run(() => {
+  const value = Number(byId('opacity').value);
+  applyOpacity(value);
+  return api.previewOpacity(value);
+}));
 byId('opacity').addEventListener('change', run(() => api.updateSettings({ opacity: Number(byId('opacity').value) })));
 for (const button of document.querySelectorAll('[data-interval]')) {
   button.addEventListener('click', run(() => savePollInterval(Number(button.dataset.interval))));
@@ -519,6 +566,7 @@ renderSnapshot();
 let receivedSnapshot = false;
 let receivedSettings = false;
 let receivedQuota = false;
+let receivedPanel = false;
 api.onSnapshot((next) => {
   receivedSnapshot = true;
   state = next;
@@ -530,13 +578,27 @@ api.onSettings((next) => {
 });
 function setQuota(next) {
   quota = next;
-  for (const id of Object.keys(views)) renderQuota(id);
+  for (const id of Object.keys(elements)) renderQuota(id);
 }
 api.onQuota((next) => {
   receivedQuota = true;
   setQuota(next);
 });
-api.onOpenSettings(() => chooseTab('settings'));
+if (isPanel) {
+  api.onPanelTab((tab) => {
+    receivedPanel = true;
+    chooseTab(tab);
+  });
+} else if (currentView === 'card') {
+  api.onPanelState((panel) => {
+    receivedPanel = true;
+    renderPanelState(panel);
+  });
+}
+api.onOpacityPreview((value) => {
+  if (isPanel) byId('opacity').value = value;
+  applyOpacity(value);
+});
 api.getState().then((initial) => {
   if (!receivedSnapshot) {
     state = initial;
@@ -544,4 +606,8 @@ api.getState().then((initial) => {
   }
   if (!receivedSettings) renderSettings(initial.settings);
   if (!receivedQuota) setQuota(initial.quota);
+  if (!receivedPanel) {
+    if (isPanel) chooseTab(initial.panel.tab || 'history');
+    else if (currentView === 'card') renderPanelState(initial.panel);
+  }
 }).catch(showError);

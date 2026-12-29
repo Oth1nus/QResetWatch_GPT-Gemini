@@ -13,6 +13,7 @@ const avatarLimit = 12 * 1024 * 1024;
 const packs = new Set(['pack1-chibi', 'pack2-purple', 'pack3-zip']);
 const targets = new Set(['codex', 'agy']);
 const dimensions = { card: { width: 376, height: 568 }, pill: { width: 296, height: 58 } };
+const panelSize = { width: 360, height: 548 };
 const defaults = {
   windowMode: 'card',
   pinMode: 'desktop',
@@ -35,8 +36,11 @@ const defaults = {
 let settings;
 let cardWindow;
 let pillWindow;
+let panelWindow;
+let currentPanelTab = null;
+let activeDrag;
 let widgetVisible = !process.argv.includes('--hidden');
-let focusOnShow = false;
+let raiseOnShow = false;
 const readyWindows = new WeakSet();
 let tray;
 let shared;
@@ -162,7 +166,7 @@ function clientSettings() {
 }
 
 function send(channel, value) {
-  for (const window of [cardWindow, pillWindow]) {
+  for (const window of [cardWindow, pillWindow, panelWindow]) {
     if (window && !window.isDestroyed()) window.webContents.send(channel, value);
   }
 }
@@ -194,8 +198,7 @@ function setAutoStart(enabled) {
   app.setLoginItemSettings({ openAtLogin: enabled, path: executable, args });
 }
 
-function fitPosition(bounds) {
-  const area = screen.getDisplayMatching(bounds).workArea;
+function fitPosition(bounds, area = screen.getDisplayMatching(bounds).workArea) {
   return {
     x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - bounds.width)),
     y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - bounds.height))
@@ -220,24 +223,22 @@ function syncWindowPositions() {
 function showActiveWindow() {
   const window = activeWindow();
   if (!widgetVisible || !readyWindows.has(window)) return;
-  if (focusOnShow) {
-    window.show();
-    window.focus();
-  } else {
-    window.showInactive();
-  }
-  focusOnShow = false;
+  window.showInactive();
+  if (raiseOnShow) window.moveTop();
+  raiseOnShow = false;
 }
 
-function showWidget(focus = false) {
+function showWidget(raise = false) {
   widgetVisible = true;
-  focusOnShow = focus;
+  raiseOnShow ||= raise;
   showActiveWindow();
 }
 
 function hideWidget() {
+  endDrag(activeWindow());
   rememberPosition();
   widgetVisible = false;
+  closePanel();
   activeWindow().hide();
 }
 
@@ -247,12 +248,15 @@ function applyWindowSettings() {
     window.setAlwaysOnTop(top, 'floating');
     window.setIgnoreMouseEvents(settings.clickThrough, settings.clickThrough ? { forward: true } : undefined);
   }
+  panelWindow.setAlwaysOnTop(top, 'floating');
+  if (settings.clickThrough) endDrag(activeWindow());
 }
 
 function updateSettings(patch) {
   const previous = settings;
   const next = { ...previous, ...settingPatch(patch) };
   saveSettings(next);
+  if (previous.windowMode !== next.windowMode) activeDrag = null;
   settings = next;
   if (previous.autoStart !== next.autoStart) setAutoStart(next.autoStart);
   if (previous.pinMode !== next.pinMode || previous.clickThrough !== next.clickThrough) applyWindowSettings();
@@ -260,6 +264,7 @@ function updateSettings(patch) {
     const oldWindow = previous.windowMode === 'card' ? cardWindow : pillWindow;
     moveWindow(activeWindow(), oldWindow.getBounds());
     oldWindow.hide();
+    if (next.windowMode === 'pill') closePanel();
     showWidget();
     rememberPosition();
   }
@@ -296,11 +301,10 @@ function toggleClickThrough() {
   return updateSettings({ clickThrough: !settings.clickThrough });
 }
 
-function openSettings() {
+function openPanelFromTray(tab) {
   updateSettings({ windowMode: 'card', clickThrough: false });
   showWidget(true);
-  if (readyWindows.has(cardWindow)) cardWindow.webContents.send('settings:open');
-  else cardWindow.once('ready-to-show', () => cardWindow.webContents.send('settings:open'));
+  openPanel(tab);
 }
 
 function rebuildTray() {
@@ -315,7 +319,8 @@ function rebuildTray() {
       click: runAction(toggleClickThrough)
     },
     { label: '开机自启动', type: 'checkbox', checked: settings.autoStart, click: runAction(() => updateSettings({ autoStart: !settings.autoStart })) },
-    { label: '打开设置 / 切换皮肤', click: runAction(openSettings) },
+    { label: '打开设置 / 切换皮肤', click: runAction(() => openPanelFromTray('settings')) },
+    { label: '重置记录', click: runAction(() => openPanelFromTray('history')) },
     { type: 'separator' },
     { label: '退出 ResetWatch', click: () => app.quit() }
   ]));
@@ -336,35 +341,73 @@ function rememberPosition() {
   }
 }
 
+function startDrag(window) {
+  if (window !== activeWindow() || !widgetVisible || settings.clickThrough) return;
+  clearTimeout(positionTimer);
+  activeDrag = { window, startCursor: screen.getCursorScreenPoint(), startPos: window.getPosition() };
+}
+
+function moveDrag(window) {
+  if (activeDrag?.window !== window) return;
+  const { startCursor, startPos } = activeDrag;
+  const cursor = screen.getCursorScreenPoint();
+  const area = screen.getDisplayNearestPoint(cursor).workArea;
+  const bounds = window.getBounds();
+  const { x, y } = fitPosition({
+    ...bounds,
+    x: startPos[0] + cursor.x - startCursor.x,
+    y: startPos[1] + cursor.y - startCursor.y
+  }, area);
+  if (bounds.x !== x || bounds.y !== y) window.setPosition(x, y);
+}
+
+function endDrag(window) {
+  if (!activeDrag || activeDrag.window !== window) return;
+  activeDrag = null;
+  syncWindowPositions();
+  rememberPosition();
+}
+
+const webPreferences = {
+  preload: path.join(__dirname, 'preload.js'),
+  contextIsolation: true,
+  nodeIntegration: false,
+  sandbox: true
+};
+
+function loadView(window, view) {
+  window.on('page-title-updated', (event) => event.preventDefault());
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event) => event.preventDefault());
+  void window.loadFile(rendererPath, { query: { view } });
+}
+
 function createWidget(view, position) {
   const size = dimensions[view];
   const widget = new BrowserWindow({
     ...size,
     ...fitPosition({ ...size, ...position }),
-    title: 'ResetWatch',
+    title: '',
     icon: iconPath,
     frame: false,
     transparent: true,
+    focusable: false,
     thickFrame: false,
+    roundedCorners: false,
+    backgroundMaterial: 'none',
     backgroundColor: '#00000000',
     resizable: false,
+    minimizable: false,
     maximizable: false,
     fullscreenable: false,
     hasShadow: false,
     skipTaskbar: true,
     show: false,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true
-    }
+    webPreferences
   });
 
-  widget.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  widget.webContents.on('will-navigate', (event) => event.preventDefault());
   widget.on('move', () => {
-    if (widget !== activeWindow()) return;
+    if (widget !== activeWindow() || activeDrag?.window === widget) return;
     clearTimeout(positionTimer);
     positionTimer = setTimeout(rememberPosition, 350);
   });
@@ -377,8 +420,78 @@ function createWidget(view, position) {
     readyWindows.add(widget);
     if (widget === activeWindow()) showActiveWindow();
   });
-  void widget.loadFile(rendererPath, { query: { view } });
+  loadView(widget, view);
   return widget;
+}
+
+function panelState() {
+  return { open: currentPanelTab !== null, tab: currentPanelTab };
+}
+
+function showPanel() {
+  if (!currentPanelTab || !readyWindows.has(panelWindow)) return;
+  panelWindow.webContents.send('panel:tab', currentPanelTab);
+  panelWindow.show();
+  panelWindow.focus();
+}
+
+function openPanel(tab, fromPanel = false) {
+  if (!['settings', 'history'].includes(tab) || !widgetVisible || settings.windowMode !== 'card') return;
+  if (!fromPanel && currentPanelTab === tab) {
+    closePanel();
+    return;
+  }
+  if (!fromPanel) {
+    const card = cardWindow.getBounds();
+    const area = screen.getDisplayMatching(card).workArea;
+    const left = card.x - panelSize.width - 10;
+    const x = left >= area.x ? left : card.x + card.width + 10;
+    const position = fitPosition({ ...panelSize, x, y: card.y }, area);
+    panelWindow.setPosition(position.x, position.y);
+  }
+  currentPanelTab = tab;
+  showPanel();
+  cardWindow.webContents.send('panel:state', panelState());
+}
+
+function closePanel() {
+  if (currentPanelTab === null) return;
+  currentPanelTab = null;
+  panelWindow.hide();
+  send('opacity:preview', settings.opacity);
+  cardWindow.webContents.send('panel:state', panelState());
+}
+
+function createPanel() {
+  const panel = new BrowserWindow({
+    ...panelSize,
+    title: 'ResetWatch 设置',
+    icon: iconPath,
+    frame: false,
+    transparent: false,
+    backgroundColor: '#f6f1ff',
+    roundedCorners: true,
+    hasShadow: true,
+    focusable: true,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    show: false,
+    webPreferences
+  });
+  panel.on('close', (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    closePanel();
+  });
+  panel.once('ready-to-show', () => {
+    readyWindows.add(panel);
+    showPanel();
+  });
+  loadView(panel, 'panel');
+  return panel;
 }
 
 function openExternal(value) {
@@ -526,21 +639,33 @@ function resetAvatar(target) {
 function registerIpc() {
   const senderView = {
     card: rendererUrl + '?view=card',
-    pill: rendererUrl + '?view=pill'
+    pill: rendererUrl + '?view=pill',
+    panel: rendererUrl + '?view=panel'
   };
-  const handle = (channel, handler) => ipcMain.handle(channel, (event, ...args) => {
+  const handleFromView = (channel, allowedViews, handler) => ipcMain.handle(channel, (event, ...args) => {
     const view = event.sender === cardWindow?.webContents ? 'card'
-      : event.sender === pillWindow?.webContents ? 'pill' : null;
-    if (!view || event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== senderView[view]) {
+      : event.sender === pillWindow?.webContents ? 'pill'
+      : event.sender === panelWindow?.webContents ? 'panel' : null;
+    if (!allowedViews.includes(view) || event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== senderView[view]) {
       throw new Error('无法识别请求窗口。');
     }
-    return handler(...args);
+    return handler(view, ...args);
   });
-  handle('state:get', () => ({ settings: clientSettings(), quota, ...clientSnapshot() }));
+  const handle = (channel, handler, allowedViews = Object.keys(senderView)) =>
+    handleFromView(channel, allowedViews, (_view, ...args) => handler(...args));
+  handle('state:get', () => ({ settings: clientSettings(), quota, panel: panelState(), ...clientSnapshot() }));
   handle('snapshot:refresh', refresh);
   handle('settings:update', updateSettings);
   handle('window:mode', (windowMode) => updateSettings({ windowMode }));
-  handle('window:resize', () => {});
+  for (const [channel, drag] of [['dragStart', startDrag], ['dragMove', moveDrag], ['dragEnd', endDrag]]) {
+    handleFromView('window:' + channel, ['card', 'pill'], (view) => drag(view === 'card' ? cardWindow : pillWindow));
+  }
+  handleFromView('panel:open', ['card', 'panel'], (view, tab) => openPanel(tab, view === 'panel'));
+  handle('panel:close', closePanel, ['panel']);
+  handle('opacity:preview', (opacity) => {
+    const preview = settingPatch({ opacity }).opacity;
+    if (currentPanelTab === 'settings' && preview !== undefined) send('opacity:preview', preview);
+  }, ['panel']);
   handle('window:hide', hideWidget);
   handle('window:pin', togglePin);
   handle('window:clickThrough', toggleClickThrough);
@@ -548,10 +673,13 @@ function registerIpc() {
   handle('avatar:reset', resetAvatar);
   handle('avatar:pick', async (target) => {
     if (!targets.has(target)) throw new Error('未知角色。');
-    const response = await dialog.showOpenDialog(cardWindow, {
+    const options = {
       properties: ['openFile'],
       filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }]
-    });
+    };
+    const response = panelWindow.isVisible()
+      ? await dialog.showOpenDialog(panelWindow, options)
+      : await dialog.showOpenDialog(options);
     if (response.canceled) return null;
     const [file] = response.filePaths;
     const format = path.extname(file).slice(1).toLowerCase().replace(/^jpg$/, 'jpeg');
@@ -608,6 +736,7 @@ if (!app.requestSingleInstanceLock()) {
     };
     cardWindow = createWidget('card', position);
     pillWindow = createWidget('pill', position);
+    panelWindow = createPanel();
     applyWindowSettings();
     tray = new Tray(path.join(__dirname, 'assets', 'icons', 'tray-icon.png'));
     tray.setToolTip('ResetWatch');
