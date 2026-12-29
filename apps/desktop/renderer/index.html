@@ -26,9 +26,12 @@
       <button id="history-toggle" type="button" aria-expanded="false">重置记录 <span aria-hidden="true">⌄</span></button>
     </footer>
     <div id="drawer" class="drawer" hidden>
-      <div class="tabs" role="tablist" aria-label="挂件详情">
-        <button id="history-tab" type="button" role="tab" aria-controls="history-panel" aria-selected="true">重置记录</button>
-        <button id="settings-tab" type="button" role="tab" aria-controls="settings-panel" aria-selected="false">设置</button>
+      <div class="drawer-header">
+        <div class="tabs" role="tablist" aria-label="挂件详情">
+          <button id="history-tab" type="button" role="tab" aria-controls="history-panel" aria-selected="true">重置记录</button>
+          <button id="settings-tab" type="button" role="tab" aria-controls="settings-panel" aria-selected="false">设置</button>
+        </div>
+        <button id="drawer-close" class="icon" type="button" title="返回卡片" aria-label="返回卡片">✕</button>
       </div>
       <section id="history-panel" class="drawer-panel" role="tabpanel" aria-labelledby="history-tab">
         <label class="history-filter">来源

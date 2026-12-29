@@ -212,14 +212,6 @@ function moveWindow(window, { x, y }) {
   if (current.x !== next.x || current.y !== next.y) window.setPosition(next.x, next.y);
 }
 
-function resizeCard(drawerOpen) {
-  const current = cardWindow.getBounds();
-  const height = drawerOpen === true ? 720 : dimensions.card.height;
-  if (current.height === height) return;
-  const bounds = { ...current, height };
-  cardWindow.setBounds({ ...bounds, ...fitPosition(bounds) });
-}
-
 function syncWindowPositions() {
   const current = activeWindow();
   for (const window of [cardWindow, pillWindow]) moveWindow(window, current.getBounds());
@@ -548,7 +540,7 @@ function registerIpc() {
   handle('snapshot:refresh', refresh);
   handle('settings:update', updateSettings);
   handle('window:mode', (windowMode) => updateSettings({ windowMode }));
-  handle('window:resize', resizeCard);
+  handle('window:resize', () => {});
   handle('window:hide', hideWidget);
   handle('window:pin', togglePin);
   handle('window:clickThrough', toggleClickThrough);

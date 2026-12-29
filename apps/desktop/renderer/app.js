@@ -401,10 +401,6 @@ function renderDrawer() {
     byId(tab + '-toggle').setAttribute('aria-expanded', String(selected));
   }
   if (activeTab === 'history') renderTimeline();
-  if (isCard && drawerOpen !== Boolean(activeTab)) {
-    drawerOpen = Boolean(activeTab);
-    api.resizeHeight(drawerOpen).catch(showError);
-  }
 }
 
 function chooseTab(name) {
@@ -445,6 +441,10 @@ byId('expand').addEventListener('click', run(() => api.setWindowMode('card')));
 byId('pill-view').addEventListener('dblclick', run(() => api.setWindowMode('card')));
 byId('refresh').addEventListener('click', run(api.refresh));
 byId('hide').addEventListener('click', run(api.minimizeToTray));
+byId('drawer-close').addEventListener('click', () => chooseTab(null));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && activeTab) chooseTab(null);
+});
 for (const tab of ['history', 'settings']) {
   byId(tab + '-toggle').addEventListener('click', () => chooseTab(activeTab === tab ? null : tab));
   byId(tab + '-tab').addEventListener('click', () => chooseTab(tab));
