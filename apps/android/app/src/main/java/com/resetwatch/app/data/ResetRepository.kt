@@ -7,6 +7,9 @@ import com.resetwatch.app.widget.ResetWidget4x1
 import com.resetwatch.app.widget.ResetWidget4x2
 import com.resetwatch.app.worker.ResetNotifier
 import com.resetwatch.app.worker.ResetPollWorker
+import java.io.IOException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -26,19 +29,35 @@ internal class ResetRepository(context: Context) {
         updateWidgets(app)
     }
 
+    suspend fun setQuotaSync(url: String, token: String) {
+        prefs.setQuotaSync(url, token)
+        ResetPollWorker.refresh(app, replace = true)
+        ResetWidget4x2().updateAll(app)
+    }
+
     suspend fun refresh(): Boolean = refreshLock.withLock {
-        val initial = prefs.read()
-        val incoming = api.fetch(initial.proxyUrl)
-        val snapshot = incoming.copy(
-            codex = merge(initial.snapshot?.codex, incoming.codex),
-            agy = merge(initial.snapshot?.agy, incoming.agy),
-        )
-        val saved = prefs.saveSnapshot(snapshot, initial.proxyUrl)
-        if (saved) {
-            recordAnnouncements(initial.snapshot, incoming, prefs.read())
-            updateWidgets(app)
+        coroutineScope {
+            val initial = prefs.read()
+            val quota = initial.quotaSyncUrl.takeIf { it.isNotBlank() }?.let { url ->
+                async { api.fetchQuota(url, initial.quotaSyncToken) }
+            }
+            val incoming = api.fetch(initial.proxyUrl)
+            val snapshot = incoming.copy(
+                codex = merge(initial.snapshot?.codex, incoming.codex),
+                agy = merge(initial.snapshot?.agy, incoming.agy),
+            )
+            val saved = prefs.saveSnapshot(snapshot, initial.proxyUrl)
+            if (saved) recordAnnouncements(initial.snapshot, incoming, prefs.read())
+            val quotaSaved = quota?.await()?.let {
+                try {
+                    prefs.saveQuotaSnapshot(it, initial.quotaSyncUrl, initial.quotaSyncToken)
+                } catch (_: IOException) {
+                    false
+                }
+            } ?: false
+            if (saved || quotaSaved) updateWidgets(app)
+            saved && incoming.unavailable.isEmpty()
         }
-        saved && incoming.unavailable.isEmpty()
     }
 
     private fun merge(old: TargetStatus?, new: TargetStatus?): TargetStatus? {

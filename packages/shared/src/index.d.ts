@@ -89,3 +89,52 @@ export function parseAgyResets(statusJson: unknown, resetsJson?: unknown, nowMs?
 export function fetchCodexStatus(options?: FetchOptions): Promise<TargetStatus>;
 export function fetchAgyStatus(options?: FetchOptions): Promise<TargetStatus>;
 export function fetchUnifiedSnapshot(options?: SnapshotFetchOptions): Promise<UnifiedSnapshot>;
+
+export interface QuotaWindow {
+  remainingPercent: number;
+  usedPercent: number;
+  windowMinutes: number;
+  resetsAt: string | null;
+  resetCountdown: string;
+}
+
+export interface AgentQuota {
+  available: boolean;
+  source: 'codex-cli' | 'agy-cli' | 'sync' | 'unavailable';
+  status: 'ok' | 'unauthenticated' | 'not_installed' | 'error';
+  message: string | null;
+  planType: string | null;
+  fiveHour: QuotaWindow | null;
+  weekly: QuotaWindow | null;
+  fetchedAt: string;
+}
+
+export interface QuotaSnapshot {
+  fetchedAt: string;
+  codex: AgentQuota;
+  agy: AgentQuota;
+}
+
+export type SyncQuotaWindow = Omit<QuotaWindow, 'resetCountdown'>;
+
+export interface SyncAgentQuota extends Pick<AgentQuota, 'status' | 'planType' | 'fetchedAt'> {
+  fiveHour: SyncQuotaWindow | null;
+  weekly: SyncQuotaWindow | null;
+}
+
+export interface SyncQuotaSnapshot {
+  fetchedAt: string;
+  codex: SyncAgentQuota;
+  agy: SyncAgentQuota;
+}
+
+export function formatResetCountdownZh(resetsAt: string | number | null, nowMs?: number): string;
+export function parseCodexRateLimits(rpcResult: unknown, nowMs?: number): AgentQuota;
+export function parseAgyUsageOutput(rawOutput: unknown, nowMs?: number): AgentQuota;
+export function sanitizeQuotaForSync(quotaSnapshot: unknown): SyncQuotaSnapshot;
+export function createUnavailableQuota(
+  source: AgentQuota['source'],
+  status: AgentQuota['status'],
+  message?: string | null,
+  nowMs?: number,
+): AgentQuota;

@@ -28,6 +28,7 @@ import androidx.glance.layout.ContentScale
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
+import androidx.glance.text.FontFamily
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
@@ -95,6 +96,22 @@ internal fun WidgetLabel(value: String, size: Int, color: ColorProvider = Ink, b
     Text(value, maxLines = maxLines, style = TextStyle(
         color = color, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
     ))
+}
+
+@Composable
+@GlanceComposable
+internal fun WidgetQuota(label: String) {
+    Text(label, maxLines = 1, style = TextStyle(
+        color = Violet, fontSize = 9.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace,
+    ))
+}
+
+internal fun widgetQuotaLabel(state: ResetPreferences, target: ResetTarget): String? {
+    val quota = state.quota(target) ?: return null
+    return listOfNotNull(
+        quota.fiveHour?.let { "5h ${it.percentLabel}" },
+        quota.weekly?.let { "周 ${it.percentLabel}" },
+    ).joinToString(" · ").takeIf { it.isNotEmpty() }
 }
 
 @Composable

@@ -58,8 +58,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -72,6 +76,7 @@ import com.resetwatch.app.data.MAX_CHARACTER_NAME_LENGTH
 import com.resetwatch.app.data.MascotPack
 import com.resetwatch.app.data.Mood
 import com.resetwatch.app.data.PrefsStore
+import com.resetwatch.app.data.QuotaWindow
 import com.resetwatch.app.data.ResetPreferences
 import com.resetwatch.app.data.ResetRepository
 import com.resetwatch.app.data.ResetTarget
@@ -89,6 +94,7 @@ import com.resetwatch.app.widget.ResetWidget4x2Receiver
 import com.resetwatch.app.widget.WidgetMascotResolver
 import com.resetwatch.app.worker.ResetPollWorker
 import java.io.IOException
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -269,6 +275,13 @@ private fun StatusCard(preferences: ResetPreferences, target: ResetTarget, now: 
                 )
             }
         }
+        val quota = preferences.quota(target)
+        if (quota != null && (quota.fiveHour != null || quota.weekly != null)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                quota.fiveHour?.let { QuotaPill("5h 剩余", it, now, Lilac, Violet, Modifier.weight(1f)) }
+                quota.weekly?.let { QuotaPill("周剩余", it, now, Color(0xFFDDF7EB), DarkMint, Modifier.weight(1f)) }
+            }
+        }
         if (scheduled != null) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Lilac).padding(10.dp)) {
                 Text(scheduled.scheduledFor?.localLabel()?.let { "已预告 · $it" } ?: "已预告 · 时间待定", color = Violet)
@@ -298,6 +311,52 @@ private fun StatusCard(preferences: ResetPreferences, target: ResetTarget, now: 
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QuotaPill(
+    label: String,
+    window: QuotaWindow,
+    now: Instant,
+    background: Color,
+    accent: Color,
+    modifier: Modifier,
+) {
+    val color = when {
+        window.remainingPercent < 20 -> Color(0xFFE11D48)
+        window.remainingPercent < 50 -> Color(0xFFD97706)
+        else -> accent
+    }
+    val fraction = (window.remainingPercent / 100).toFloat()
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier.clip(shape).background(background).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text("$label ${window.percentLabel}", color = Ink, fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.labelLarge)
+        window.countdownAt(now)?.let {
+            Text(it, color = Muted, style = MaterialTheme.typography.labelSmall)
+        }
+        Box(
+            Modifier.fillMaxWidth().height(4.dp).clip(shape).background(color.copy(alpha = 0.18f))
+                .semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) },
+        ) {
+            Box(Modifier.fillMaxWidth(fraction).height(4.dp).clip(shape).background(color))
+        }
+    }
+}
+
+private fun QuotaWindow.countdownAt(now: Instant): String? {
+    val reset = resetsAt ?: return resetCountdown?.let { "$it 后重置" }
+    if (reset <= now) return "待同步重置结果"
+    val minutes = Duration.between(now, reset).toMinutes()
+    return when {
+        minutes >= 1440 -> "${minutes / 1440}天${minutes / 60 % 24}小时后重置"
+        minutes >= 60 -> "${minutes / 60}小时${minutes % 60}分后重置"
+        minutes > 0 -> "${minutes}分后重置"
+        else -> "不到 1 分钟后重置"
     }
 }
 
@@ -396,6 +455,7 @@ private fun SettingsCard(prefs: PrefsStore, preferences: ResetPreferences) {
                 ResetPollWorker.refresh(context, replace = true)
             }
         }) { Text("保存代理地址") }
+        QuotaSyncSettings(preferences, repository::setQuotaSync)
         Text("添加桌面小组件", fontWeight = FontWeight.Medium)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val widgets = listOf(
@@ -412,6 +472,54 @@ private fun SettingsCard(prefs: PrefsStore, preferences: ResetPreferences) {
             }
         }
     }
+}
+
+@Composable
+private fun QuotaSyncSettings(preferences: ResetPreferences, onSave: suspend (String, String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var urlDraft by rememberSaveable { mutableStateOf<String?>(null) }
+    var tokenDraft by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val url = urlDraft ?: preferences.quotaSyncUrl
+    val token = tokenDraft ?: preferences.quotaSyncToken
+    val valid = validProxyUrl(url.trim())
+    val changed = url.trim().trimEnd('/') != preferences.quotaSyncUrl ||
+        (url.isNotBlank() && token.trim() != preferences.quotaSyncToken)
+
+    SectionTitle("5h / 周剩余额度同步（可选）")
+    Text("Windows 小组件会同步额度和重置时间，账号密钥保留在本机。",
+        style = MaterialTheme.typography.bodySmall, color = Muted)
+    OutlinedTextField(
+        value = url, onValueChange = { urlDraft = it },
+        label = { Text("Worker 地址") }, placeholder = { Text("https://example.workers.dev") },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        supportingText = {
+            Text(if (valid) "清空地址并保存可关闭同步" else "请输入不含参数或账号信息的 HTTPS 地址")
+        },
+        isError = !valid, enabled = !saving, singleLine = true, modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = token, onValueChange = { tokenDraft = it },
+        label = { Text("同步令牌 (Token)") },
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        enabled = !saving, singleLine = true, modifier = Modifier.fillMaxWidth(),
+    )
+    Button(enabled = !saving && valid && changed, onClick = {
+        saving = true
+        scope.launch {
+            try {
+                onSave(url, token)
+                urlDraft = null
+                tokenDraft = null
+            } catch (_: IOException) {
+                Toast.makeText(context, "无法保存额度同步设置，请重试", Toast.LENGTH_SHORT).show()
+            } finally {
+                saving = false
+            }
+        }
+    }) { Text("保存额度同步设置") }
 }
 
 @Composable

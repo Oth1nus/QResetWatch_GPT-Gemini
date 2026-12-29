@@ -1,5 +1,8 @@
 const api = window.resetWatch;
 const byId = (id) => document.getElementById(id);
+const isCard = new URLSearchParams(location.search).get('view') !== 'pill';
+byId('card-view').hidden = !isCard;
+byId('pill-view').hidden = isCard;
 const views = {
   codex: { name: 'Codex · Tibo', handle: '@thsottiaux', short: 'Codex', mascot: 'gpt', source: 'https://tibosay.com' },
   agy: { name: 'AGY · Mohan', handle: '@_mohansolo', short: 'AGY', mascot: 'agy', source: 'https://agyresets.com' }
@@ -17,12 +20,14 @@ const labels = {
 const dateTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const clockTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
 const avatarLimit = 12 * 1024 * 1024;
-let settings = { windowMode: 'card', pinMode: 'desktop', skinPack: 'pack1-chibi', opacity: 100, customAvatars: {}, pollIntervalMinutes: 3, characterNames: defaultNames };
+let settings = { pinMode: 'desktop', skinPack: 'pack1-chibi', opacity: 100, customAvatars: {}, pollIntervalMinutes: 3, characterNames: defaultNames, showQuota: true };
 let state = { snapshot: null, status: 'loading' };
+let quota = null;
 let activeTab = null;
 let noticeTimer;
-let lastRequestedHeight;
+let drawerOpen = false;
 let lastProxyUrl;
+let lastQuotaSyncUrl;
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -142,7 +147,7 @@ function makeTarget(id, view) {
   byId('cards').append(card);
   byId('pill-targets').append(pill);
   return {
-    card, pill, pillImage, pillName, pillTime,
+    card, pill, pillImage, pillName, pillCopy, pillTime,
     image: find('img'),
     characterName: find('.character-name'),
     status: find('.status'),
@@ -150,6 +155,7 @@ function makeTarget(id, view) {
     stats: find('.stats'),
     progress: find('.progress'),
     progressFill: find('.progress span'),
+    quotaRow: find('.quota-row'),
     scheduled: find('.scheduled'),
     quoteLink: find('.quote a'),
     quoteText: find('.quote span'),
@@ -186,6 +192,65 @@ function renderHeatmap(container, entries) {
   container.replaceChildren(...days);
 }
 
+function quotaResetLabel(window) {
+  const timestamp = Date.parse(window.resetsAt);
+  if (!Number.isFinite(timestamp)) return window.resetCountdown || '重置时间未提供';
+  const time = timestamp - Date.now();
+  if (time <= 0) return '已到重置时间，等待刷新';
+  const minutes = Math.ceil(time / 60_000);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  const duration = days ? `${days}天${hours % 24}小时`
+    : hours ? `${hours}小时${minutes % 60}分` : `${minutes}分`;
+  return duration + '后重置';
+}
+
+function quotaPercent(window) {
+  return Number.isFinite(window?.remainingPercent) ? Math.round(window.remainingPercent) + '%' : '—';
+}
+
+function quotaMeter(label, window) {
+  const meter = node('div', 'quota-meter');
+  meter.append(node('span', '', label), node('strong', '', quotaPercent(window)));
+  if (!Number.isFinite(window?.remainingPercent)) {
+    meter.title = '当前账号未提供此时段额度';
+    return meter;
+  }
+  const remaining = Math.max(0, Math.min(100, window.remainingPercent));
+  meter.dataset.level = remaining < 20 ? 'low' : remaining < 50 ? 'medium' : 'high';
+  const track = node('div', 'quota-track');
+  const fill = node('span');
+  fill.style.width = remaining + '%';
+  track.append(fill);
+  meter.append(track);
+  meter.title = quotaResetLabel(window);
+  meter.addEventListener('mouseenter', () => { meter.title = quotaResetLabel(window); });
+  return meter;
+}
+
+function renderQuota(id) {
+  const { quotaRow, pill, pillCopy } = elements[id];
+  const agent = quota?.[id];
+  const name = settings.characterNames[id];
+  quotaRow.hidden = !settings.showQuota;
+  const hasQuota = Number.isFinite(agent?.fiveHour?.remainingPercent) || Number.isFinite(agent?.weekly?.remainingPercent);
+  let tooltip = name;
+  if (settings.showQuota && hasQuota) {
+    quotaRow.replaceChildren(quotaMeter('5h 剩余', agent.fiveHour), quotaMeter('周剩余', agent.weekly));
+    tooltip += ` · 5h 剩余 ${quotaPercent(agent.fiveHour)} · 周剩余 ${quotaPercent(agent.weekly)}`;
+  } else if (settings.showQuota) {
+    const message = id === 'agy' && agent?.status === 'unauthenticated'
+      ? '终端运行 agy login 后可显示 5h / 周额度'
+      : agent?.message || (agent ? '当前账号未提供 5h / 周额度' : '正在读取本机额度…');
+    const hint = node('span', 'quota-hint', '⚡ ' + message);
+    hint.title = message;
+    quotaRow.replaceChildren(hint);
+    tooltip += ' · ' + message;
+  }
+  pill.title = tooltip;
+  pillCopy.title = tooltip;
+}
+
 function updateTarget(id) {
   const view = views[id];
   const refs = elements[id];
@@ -203,7 +268,6 @@ function updateTarget(id) {
   refs.characterName.textContent = name;
   refs.characterName.title = name;
   refs.pillName.textContent = name;
-  refs.pillName.title = name;
   const stats = target?.stats;
   refs.status.textContent = unavailable ? (target?.ok ? '数据暂缓更新' : labels.error) : labels[status] || labels.waiting;
   refs.elapsed.textContent = target?.ok ? stats?.elapsedLabel || '暂无记录' : '—';
@@ -291,8 +355,6 @@ function applyOpacity(value) {
 function renderSettings(next) {
   const previous = settings;
   settings = next;
-  byId('card-view').hidden = next.windowMode === 'pill';
-  byId('pill-view').hidden = next.windowMode !== 'pill';
   byId('pin').textContent = next.pinMode === 'top' ? '已置顶' : '贴桌面';
   byId('pin').setAttribute('aria-pressed', String(next.pinMode === 'top'));
   byId('pin').title = next.pinMode === 'top' ? '切换贴靠桌面' : '切换置顶悬浮';
@@ -318,7 +380,13 @@ function renderSettings(next) {
   byId('auto-start').checked = next.autoStart;
   byId('local-hint').checked = next.localCodexHint;
   byId('local-codex').hidden = !next.localCodexConfigured;
-  if (previous.windowMode !== next.windowMode) lastRequestedHeight = undefined;
+  byId('show-quota').checked = next.showQuota;
+  if (lastQuotaSyncUrl !== next.quotaSyncUrl) {
+    byId('quota-sync-url').value = next.quotaSyncUrl;
+    lastQuotaSyncUrl = next.quotaSyncUrl;
+  }
+  byId('quota-sync-token').placeholder = next.quotaSyncTokenSet ? '已保存，留空保留' : '输入同步令牌';
+  for (const id of Object.keys(views)) renderQuota(id);
   renderSnapshot();
   renderDrawer();
 }
@@ -333,12 +401,9 @@ function renderDrawer() {
     byId(tab + '-toggle').setAttribute('aria-expanded', String(selected));
   }
   if (activeTab === 'history') renderTimeline();
-  if (settings.windowMode === 'card') {
-    const height = activeTab ? 680 : 510;
-    if (lastRequestedHeight !== height) {
-      lastRequestedHeight = height;
-      api.resizeHeight(height).catch(showError);
-    }
+  if (isCard && drawerOpen !== Boolean(activeTab)) {
+    drawerOpen = Boolean(activeTab);
+    api.resizeHeight(drawerOpen).catch(showError);
   }
 }
 
@@ -429,13 +494,31 @@ byId('proxy-form').addEventListener('submit', (event) => {
     byId('proxy-url').value = result.proxyUrl;
   })();
 });
-for (const [id, key] of [['notifications', 'notifications'], ['auto-start', 'autoStart'], ['local-hint', 'localCodexHint']]) {
+byId('quota-sync-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  run(async () => {
+    const url = byId('quota-sync-url');
+    const token = byId('quota-sync-token');
+    const status = byId('quota-sync-status');
+    const patch = { quotaSyncUrl: url.value };
+    if (token.value) patch.quotaSyncToken = token.value;
+    if (!url.value.trim()) patch.quotaSyncToken = '';
+    const result = await api.updateSettings(patch);
+    url.value = result.quotaSyncUrl;
+    token.value = '';
+    status.textContent = !result.quotaSyncUrl ? '额度同步已关闭'
+      : result.quotaSyncTokenSet ? '已保存同步设置' : '请填写 Sync Token 以启用同步';
+    status.hidden = false;
+  })();
+});
+for (const [id, key] of [['notifications', 'notifications'], ['auto-start', 'autoStart'], ['local-hint', 'localCodexHint'], ['show-quota', 'showQuota']]) {
   byId(id).addEventListener('change', run(() => api.updateSettings({ [key]: byId(id).checked })));
 }
 
 renderSnapshot();
 let receivedSnapshot = false;
 let receivedSettings = false;
+let receivedQuota = false;
 api.onSnapshot((next) => {
   receivedSnapshot = true;
   state = next;
@@ -445,6 +528,14 @@ api.onSettings((next) => {
   receivedSettings = true;
   renderSettings(next);
 });
+function setQuota(next) {
+  quota = next;
+  for (const id of Object.keys(views)) renderQuota(id);
+}
+api.onQuota((next) => {
+  receivedQuota = true;
+  setQuota(next);
+});
 api.onOpenSettings(() => chooseTab('settings'));
 api.getState().then((initial) => {
   if (!receivedSnapshot) {
@@ -452,4 +543,5 @@ api.getState().then((initial) => {
     renderSnapshot();
   }
   if (!receivedSettings) renderSettings(initial.settings);
+  if (!receivedQuota) setQuota(initial.quota);
 }).catch(showError);

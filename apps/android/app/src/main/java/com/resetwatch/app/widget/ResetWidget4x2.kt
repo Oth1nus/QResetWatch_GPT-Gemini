@@ -52,6 +52,7 @@ class ResetWidget4x2 : ResetGlanceWidget() {
                     if (index > 0) Spacer(GlanceModifier.width(6.dp))
                     val status = state.snapshot?.get(target)
                     val fresh = status.mood(now) == Mood.SPARKLE
+                    val quotaLabel = widgetQuotaLabel(state, target)
                     Column(
                         GlanceModifier.defaultWeight().fillMaxHeight().pearl().padding(horizontal = 3.dp, vertical = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -62,12 +63,14 @@ class ResetWidget4x2 : ResetGlanceWidget() {
                             WidgetAvatar(state, target, now, if (wide) 32.dp else 26.dp)
                             Spacer(GlanceModifier.width(2.dp))
                             Column {
+                                if (quotaLabel != null) WidgetLabel(status.badge(now), 10, if (fresh) Mint else Violet)
                                 WidgetLabel(widgetTimer(state, target, now, false),
                                     if (wide) 15 else 12, if (fresh) Mint else Ink, bold = true)
-                                WidgetLabel(status.badge(now), 10, if (fresh) Mint else Violet)
+                                if (quotaLabel == null) WidgetLabel(status.badge(now), 10, if (fresh) Mint else Violet)
                             }
                         }
-                        WidgetSpeech(state, target, now, maxLines = 2)
+                        if (quotaLabel != null) WidgetQuota(quotaLabel)
+                        WidgetSpeech(state, target, now, maxLines = if (quotaLabel == null) 2 else 1)
                     }
                 }
             }

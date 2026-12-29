@@ -4,6 +4,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 
 internal const val DEFAULT_CODEX_NAME = "GPT"
 internal const val DEFAULT_AGY_NAME = "Gemini"
@@ -77,6 +78,35 @@ data class UnifiedSnapshot(
     val unavailable: Set<ResetTarget> = emptySet(),
 ) {
     operator fun get(target: ResetTarget): TargetStatus? = when (target) {
+        ResetTarget.CODEX -> codex
+        ResetTarget.AGY -> agy
+    }
+}
+
+data class QuotaWindow(
+    val remainingPercent: Double,
+    val usedPercent: Double? = null,
+    val windowMinutes: Int? = null,
+    val resetsAt: Instant? = null,
+    val resetCountdown: String? = null,
+) {
+    val percentLabel: String get() = "${remainingPercent.roundToInt()}%"
+}
+
+data class AgentQuota(
+    val available: Boolean,
+    val status: String? = null,
+    val planType: String? = null,
+    val fiveHour: QuotaWindow? = null,
+    val weekly: QuotaWindow? = null,
+)
+
+data class QuotaSnapshot(
+    val fetchedAt: Instant,
+    val codex: AgentQuota? = null,
+    val agy: AgentQuota? = null,
+) {
+    operator fun get(target: ResetTarget): AgentQuota? = when (target) {
         ResetTarget.CODEX -> codex
         ResetTarget.AGY -> agy
     }

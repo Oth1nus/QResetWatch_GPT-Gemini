@@ -31,11 +31,17 @@ data class ResetPreferences(
     val notifiedIds: Map<String, Set<String>> = emptyMap(),
     val codexName: String = DEFAULT_CODEX_NAME,
     val agyName: String = DEFAULT_AGY_NAME,
+    val quotaSyncUrl: String = "",
+    val quotaSyncToken: String = "",
+    val quotaSnapshot: QuotaSnapshot? = null,
 ) {
     fun characterName(target: ResetTarget): String = when (target) {
         ResetTarget.CODEX -> codexName
         ResetTarget.AGY -> agyName
     }
+
+    fun quota(target: ResetTarget): AgentQuota? =
+        quotaSnapshot?.get(target)?.takeIf { quotaSyncUrl.isNotBlank() && it.available }
 }
 
 internal class PrefsStore(context: Context) {
@@ -44,6 +50,9 @@ internal class PrefsStore(context: Context) {
     private val packKey = stringPreferencesKey("mascot_pack")
     private val avatarRevisionKey = longPreferencesKey("avatar_revision")
     private val proxyKey = stringPreferencesKey("proxy_url")
+    private val quotaSyncUrlKey = stringPreferencesKey("quota_sync_url")
+    private val quotaSyncTokenKey = stringPreferencesKey("quota_sync_token")
+    private val quotaJsonKey = stringPreferencesKey("quota_json")
     private val intervalKey = intPreferencesKey("poll_interval")
     private val codexNameKey = stringPreferencesKey("codex_name")
     private val agyNameKey = stringPreferencesKey("agy_name")
@@ -61,6 +70,17 @@ internal class PrefsStore(context: Context) {
             if (it[proxyKey].orEmpty() == proxyUsed) it[snapshotKey] = encoded
         }
         return preferences[proxyKey].orEmpty() == proxyUsed
+    }
+
+    suspend fun saveQuotaSnapshot(snapshot: QuotaSnapshot, urlUsed: String, tokenUsed: String): Boolean {
+        val encoded = snapshot.toJson().toString()
+        val preferences = store.edit {
+            if (it[quotaSyncUrlKey].orEmpty() == urlUsed && it[quotaSyncTokenKey].orEmpty() == tokenUsed) {
+                it[quotaJsonKey] = encoded
+            }
+        }
+        return preferences[quotaSyncUrlKey].orEmpty() == urlUsed &&
+            preferences[quotaSyncTokenKey].orEmpty() == tokenUsed
     }
 
     suspend fun markNotified(ids: Map<String, Set<String>>) {
@@ -90,6 +110,19 @@ internal class PrefsStore(context: Context) {
         store.edit { it[proxyKey] = value.trim().trimEnd('/') }
     }
 
+    suspend fun setQuotaSync(url: String, token: String) {
+        val normalizedUrl = url.trim().trimEnd('/')
+        val normalizedToken = token.trim().takeIf { normalizedUrl.isNotBlank() }.orEmpty()
+        require(validProxyUrl(normalizedUrl))
+        store.edit {
+            if (it[quotaSyncUrlKey].orEmpty() != normalizedUrl || it[quotaSyncTokenKey].orEmpty() != normalizedToken) {
+                it.remove(quotaJsonKey)
+            }
+            it[quotaSyncUrlKey] = normalizedUrl
+            if (normalizedToken.isEmpty()) it.remove(quotaSyncTokenKey) else it[quotaSyncTokenKey] = normalizedToken
+        }
+    }
+
     suspend fun setAvatar(target: ResetTarget, path: String?) {
         store.edit {
             if (path == null) it.remove(avatarKey(target)) else it[avatarKey(target)] = path
@@ -108,6 +141,13 @@ internal class PrefsStore(context: Context) {
         val noticeKeys = ResetTarget.entries.flatMap { target ->
             listOf(noticeKey(target, false), noticeKey(target, true))
         }
+        val quotaSnapshot = prefs[quotaJsonKey]?.let {
+            try {
+                parseQuotaSnapshot(JSONObject(it))
+            } catch (_: JSONException) {
+                null
+            }
+        }
         return ResetPreferences(
             snapshot = snapshot,
             pack = MascotPack.entries.firstOrNull { it.key == prefs[packKey] } ?: MascotPack.PACK1_CHIBI,
@@ -119,6 +159,9 @@ internal class PrefsStore(context: Context) {
             notifiedIds = noticeKeys.mapNotNull { key -> prefs[notificationKey(key)]?.let { key to it } }.toMap(),
             codexName = prefs[codexNameKey].orEmpty().normalizedCharacterName(DEFAULT_CODEX_NAME),
             agyName = prefs[agyNameKey].orEmpty().normalizedCharacterName(DEFAULT_AGY_NAME),
+            quotaSyncUrl = prefs[quotaSyncUrlKey].orEmpty(),
+            quotaSyncToken = prefs[quotaSyncTokenKey].orEmpty(),
+            quotaSnapshot = quotaSnapshot,
         )
     }
 

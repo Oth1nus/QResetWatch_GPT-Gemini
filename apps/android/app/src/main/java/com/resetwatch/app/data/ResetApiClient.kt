@@ -37,8 +37,14 @@ internal class ResetApiClient(private val http: OkHttpClient = defaultHttpClient
         })
     }
 
-    private suspend fun get(url: String): JSONObject = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(url).header("Accept", "application/json").build()
+    suspend fun fetchQuota(url: String, token: String): QuotaSnapshot? = trySource {
+        parseQuotaSnapshot(get("${url.trimEnd('/')}/api/quota", token))
+    }
+
+    private suspend fun get(url: String, token: String = ""): JSONObject = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(url).header("Accept", "application/json").apply {
+            if (token.isNotBlank()) header("Authorization", "Bearer $token")
+        }.build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             JSONObject(response.body?.string() ?: throw IOException("Empty response"))

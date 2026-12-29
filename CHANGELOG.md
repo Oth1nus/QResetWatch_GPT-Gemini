@@ -3,11 +3,17 @@
 All notable changes to ResetWatch are documented here.
 This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Planned (v1.1)
+## [1.1.0] - 2026-12-29
 
 ### Added
 
-- Live gauges for remaining quota in the 5-hour and weekly windows.
+- **Live 5-Hour & Weekly Remaining Quota Gauges (Desktop)**: reads live 5-hour and 7-day remaining percentages and reset countdowns directly via official local CLIs (`codex app-server` `account/rateLimits/read` and `agy usage --json`), with graceful login guidance and one-click toggle.
+- **Optional Worker Quota Sync (Desktop → Worker → Android)**: sanitized `/api/quota` endpoint with Bearer auth lets desktop push only remaining percentages (zero credentials/tokens) so the Android companion app and `4×2` home-screen widget display `5h XX% · 周 XX%`.
+- **Automatic GitHub Releases Workflow** (`.github/workflows/release.yml`): pushing a `v*` tag automatically builds both the Windows portable `.exe` and Android `.apk` in GitHub Actions and publishes them directly to GitHub Releases.
+
+### Fixed
+
+- **Windows 11 Pill Mode White Titlebar/Border Glitch**: separated `cardWindow` and `pillWindow` with `thickFrame: false` so toggling to mini capsule mode never triggers Windows DWM to paint a white classic titlebar strip.
 
 ## [1.0.0] - 2026-12-29
 

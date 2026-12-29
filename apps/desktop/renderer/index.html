@@ -9,7 +9,7 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <main id="card-view" class="widget glass">
+  <main id="card-view" class="widget glass" hidden>
     <header class="heading drag">
       <div class="brand"><span class="emblem" aria-hidden="true">✦</span><h1>ResetWatch</h1><span class="sync-dot" id="sync-dot" aria-hidden="true"></span></div>
       <div class="actions">
@@ -74,6 +74,19 @@
           </form>
           <p id="poll-error" class="field-error" role="alert" hidden></p>
         </section>
+        <section class="settings-group" aria-labelledby="quota-heading">
+          <h3 id="quota-heading">本机额度</h3>
+          <label class="toggle"><input id="show-quota" type="checkbox"> 显示本机 5h / 周剩余额度（调用 codex / agy CLI）</label>
+          <details class="quota-sync">
+            <summary>同步剩余额度到 Worker（供安卓小组件查看）</summary>
+            <form id="quota-sync-form">
+              <label>Sync URL<input id="quota-sync-url" type="url" maxlength="2048" placeholder="https://…"></label>
+              <label>Sync Token<input id="quota-sync-token" type="password" maxlength="2048" autocomplete="new-password" spellcheck="false"></label>
+              <div class="setting form-actions"><button class="primary" type="submit">保存</button></div>
+              <p id="quota-sync-status" class="field-error" role="status" hidden></p>
+            </form>
+          </details>
+        </section>
         <section class="settings-group" aria-labelledby="system-heading">
           <h3 id="system-heading">外观与系统</h3>
           <label class="setting" for="opacity">挂件透明度 <input id="opacity" type="range" min="65" max="100" value="100"><output id="opacity-value" for="opacity">100%</output></label>
@@ -107,6 +120,7 @@
           <div class="handle"></div>
           <div class="metrics"><strong class="elapsed"></strong><span class="stats"></span></div>
           <div class="progress" role="progressbar" aria-label="重置热度" aria-valuemin="0" aria-valuemax="100"><span></span></div>
+          <div class="quota-row" hidden></div>
         </div>
       </div>
       <div class="scheduled" hidden></div>

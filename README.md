@@ -17,8 +17,8 @@
 
 ## 功能 · Features
 
-- **Windows 桌面挂件**（[`apps/desktop`](apps/desktop)）提供毛玻璃卡片和迷你胶囊，支持置顶、贴靠桌面、鼠标穿透和系统托盘。卡片显示重置预告、最近 14 天的记录和来源链接，新重置会触发系统通知。
-- **Android 主屏幕小组件**（[`apps/android`](apps/android)）使用 Kotlin 和 Jetpack Glance，提供 `4×2` 双角色卡片、`4×1` 胶囊条和 `2×2` 紧凑双排三种规格，支持后台刷新和系统通知。
+- **Windows 桌面挂件**（[`apps/desktop`](apps/desktop)）提供毛玻璃卡片与独立无白边迷你胶囊，支持置顶、贴靠桌面、鼠标穿透和系统托盘。卡片显示重置预告、**本机 5h / 周剩余额度实时进度条**（通过官方 `codex app-server` 与 `agy usage --json` 读取）、最近 14 天热力条与来源链接，新重置会触发系统通知。
+- **Android 主屏幕小组件**（[`apps/android`](apps/android)）使用 Kotlin 和 Jetpack Glance，提供 `4×2` 双角色卡片（支持同步显示 `5h / 周` 剩余额度）、`4×1` 胶囊条和 `2×2` 紧凑双排三种规格，支持后台刷新和系统通知。
 - **角色与刷新设置**支持编辑角色名称、更换头像和调整刷新间隔。角色名称默认是 GPT 和 Gemini。
 - **共享数据层**（[`packages/shared`](packages/shared)）负责解析公开重置信号。Codex 优先读取 TiboSay，失败时切换到 DidCodexReset。Antigravity 读取 AGY Resets，两个服务独立更新。
 - **可选 Cloudflare Worker**（[`apps/worker`](apps/worker)）提供统一的 `/api/status` 接口。代理不可用时，客户端回退到直连数据源。
@@ -35,7 +35,7 @@ npm test
 npm run desktop
 ```
 
-在 Windows 打包 x64 便携版，生成 `apps/desktop/dist/ResetWatch-1.0.0-Portable.exe`。
+在 Windows 打包 x64 便携版，生成 `apps/desktop/dist/ResetWatch-1.1.0-Portable.exe`。
 
 ```powershell
 npm run desktop:build
@@ -59,9 +59,13 @@ gradle assembleDebug
 npm run deploy --workspace=apps/worker
 ```
 
-## 路线图 · Roadmap
+### 自动发版 · GitHub Releases
 
-**v1.1** 计划加入 5 小时窗口和每周窗口的实时剩余额度仪表。当前版本展示社区追踪的公开重置事件与预告。各版本功能见 [CHANGELOG.md](CHANGELOG.md)。
+仓库已配置 [`.github/workflows/release.yml`](.github/workflows/release.yml)。推送 `v*` 标签（如 `git tag v1.1.0 && git push origin v1.1.0`）或在 Actions 页面手动触发后，GitHub 云端会自动并行打包 Windows 便携版 `.exe` 与 Android `.apk` 并直接挂到对应 Release 页面。
+
+## 版本记录 · Changelog
+
+已支持双 Agent **5 小时窗口 + 每周窗口剩余额度实时显示**与云端自动发版。完整更新历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可与致谢 · License & Credits
 

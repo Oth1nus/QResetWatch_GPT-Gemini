@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { homedir } = require('node:os');
 const { pathToFileURL } = require('node:url');
+const { readLocalQuotas } = require('./quota-reader');
 
 const appId = 'com.resetwatch.desktop';
 const iconPath = path.join(__dirname, 'assets', 'icons', 'app-icon.png');
@@ -11,7 +12,7 @@ const rendererUrl = pathToFileURL(rendererPath).href;
 const avatarLimit = 12 * 1024 * 1024;
 const packs = new Set(['pack1-chibi', 'pack2-purple', 'pack3-zip']);
 const targets = new Set(['codex', 'agy']);
-const dimensions = { card: { width: 376, height: 510 }, pill: { width: 296, height: 56 } };
+const dimensions = { card: { width: 376, height: 568 }, pill: { width: 296, height: 58 } };
 const defaults = {
   windowMode: 'card',
   pinMode: 'desktop',
@@ -25,14 +26,25 @@ const defaults = {
   notifications: true,
   autoStart: false,
   localCodexHint: false,
+  showQuota: true,
+  quotaSyncUrl: '',
+  quotaSyncToken: '',
   customAvatars: {}
 };
 
 let settings;
-let widget;
+let cardWindow;
+let pillWindow;
+let widgetVisible = !process.argv.includes('--hidden');
+let focusOnShow = false;
+const readyWindows = new WeakSet();
 let tray;
 let shared;
 let snapshot = null;
+let quota = null;
+let quotaRequest;
+let quotaPush;
+let quotaBins;
 let latestRequest = null;
 let pollTimer;
 let positionTimer;
@@ -65,7 +77,7 @@ function settingPatch(patch) {
   if (Object.hasOwn(dimensions, patch.windowMode)) result.windowMode = patch.windowMode;
   if (['desktop', 'top'].includes(patch.pinMode)) result.pinMode = patch.pinMode;
   if (packs.has(patch.skinPack)) result.skinPack = patch.skinPack;
-  for (const key of ['clickThrough', 'notifications', 'autoStart', 'localCodexHint']) {
+  for (const key of ['clickThrough', 'notifications', 'autoStart', 'localCodexHint', 'showQuota']) {
     if (typeof patch[key] === 'boolean') result[key] = patch[key];
   }
   if (Number.isFinite(patch.opacity)) result.opacity = Math.min(100, Math.max(65, Math.round(patch.opacity)));
@@ -86,14 +98,29 @@ function settingPatch(patch) {
     if (value && !webUrl(value)) throw new Error('代理地址须为有效的 HTTP 或 HTTPS 地址。');
     result.proxyUrl = value;
   }
+  if (typeof patch.quotaSyncUrl === 'string') {
+    const value = patch.quotaSyncUrl.trim();
+    const url = webUrl(value);
+    if (value && (url?.protocol !== 'https:' || url.search || url.hash)) {
+      throw new Error('请输入有效的 HTTPS Worker 地址，省略查询参数和片段。');
+    }
+    result.quotaSyncUrl = value.replace(/\/+$/, '');
+  }
+  if (typeof patch.quotaSyncToken === 'string') {
+    const token = patch.quotaSyncToken.trim();
+    if (!/^[!-~]{0,2048}$/.test(token)) throw new Error('同步令牌须为有效的 Bearer 令牌。');
+    result.quotaSyncToken = token;
+  }
   return result;
 }
 
 function loadSettings() {
   try {
     const stored = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
-    const { position } = stored;
+    const { position, codexBin, agyBin } = stored;
     settings = { ...defaults, ...settingPatch(stored), customAvatars: {} };
+    quotaBins = Object.fromEntries(Object.entries({ codexBin, agyBin })
+      .filter(([, bin]) => typeof bin === 'string' && path.isAbsolute(bin)));
     if (Number.isSafeInteger(position?.x) && Number.isSafeInteger(position?.y)) settings.position = position;
     for (const target of targets) {
       if (stored.customAvatars?.[target] !== true) continue;
@@ -116,7 +143,7 @@ function writeFile(destination, contents) {
 }
 
 function saveSettings(next = settings) {
-  writeFile(settingsPath(), JSON.stringify(next, null, 2));
+  writeFile(settingsPath(), JSON.stringify({ ...next, ...quotaBins }, null, 2));
 }
 
 function localCodexStatus() {
@@ -129,11 +156,15 @@ function localCodexStatus() {
 }
 
 function clientSettings() {
-  return { ...settings, customAvatars: { ...avatarImages }, localCodexConfigured: localCodexStatus() };
+  const { quotaSyncToken, ...visibleSettings } = settings;
+  return { ...visibleSettings, quotaSyncTokenSet: Boolean(quotaSyncToken),
+    customAvatars: { ...avatarImages }, localCodexConfigured: localCodexStatus() };
 }
 
 function send(channel, value) {
-  if (widget && !widget.isDestroyed()) widget.webContents.send(channel, value);
+  for (const window of [cardWindow, pillWindow]) {
+    if (window && !window.isDestroyed()) window.webContents.send(channel, value);
+  }
 }
 
 function sendSettings() {
@@ -163,40 +194,67 @@ function setAutoStart(enabled) {
   app.setLoginItemSettings({ openAtLogin: enabled, path: executable, args });
 }
 
-function fitBounds(bounds) {
+function fitPosition(bounds) {
   const area = screen.getDisplayMatching(bounds).workArea;
-  const width = Math.min(bounds.width, area.width);
-  const height = Math.min(bounds.height, area.height);
   return {
-    width, height,
-    x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - width)),
-    y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - height))
+    x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - bounds.width)),
+    y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - bounds.height))
   };
 }
 
-function resizeToMode(requestedHeight) {
-  const { width, height } = dimensions[settings.windowMode];
-  const current = widget.getBounds();
-  const nextHeight = settings.windowMode === 'card' && Number.isFinite(requestedHeight)
-    ? Math.max(height, Math.min(680, Math.ceil(requestedHeight)))
-    : height;
-  widget.setBounds(fitBounds({ x: current.x, y: current.y, width, height: nextHeight }));
+function activeWindow() {
+  return settings.windowMode === 'card' ? cardWindow : pillWindow;
+}
+
+function moveWindow(window, { x, y }) {
+  const current = window.getBounds();
+  const next = fitPosition({ ...current, x, y });
+  if (current.x !== next.x || current.y !== next.y) window.setPosition(next.x, next.y);
+}
+
+function resizeCard(drawerOpen) {
+  const current = cardWindow.getBounds();
+  const height = drawerOpen === true ? 720 : dimensions.card.height;
+  if (current.height === height) return;
+  const bounds = { ...current, height };
+  cardWindow.setBounds({ ...bounds, ...fitPosition(bounds) });
+}
+
+function syncWindowPositions() {
+  const current = activeWindow();
+  for (const window of [cardWindow, pillWindow]) moveWindow(window, current.getBounds());
+}
+
+function showActiveWindow() {
+  const window = activeWindow();
+  if (!widgetVisible || !readyWindows.has(window)) return;
+  if (focusOnShow) {
+    window.show();
+    window.focus();
+  } else {
+    window.showInactive();
+  }
+  focusOnShow = false;
 }
 
 function showWidget(focus = false) {
-  if (focus) {
-    widget.show();
-    widget.focus();
-  } else {
-    widget.showInactive();
-  }
+  widgetVisible = true;
+  focusOnShow = focus;
+  showActiveWindow();
+}
+
+function hideWidget() {
+  rememberPosition();
+  widgetVisible = false;
+  activeWindow().hide();
 }
 
 function applyWindowSettings() {
   const top = settings.pinMode === 'top';
-  widget.setAlwaysOnTop(top, 'floating');
-  widget.setSkipTaskbar(true);
-  widget.setIgnoreMouseEvents(settings.clickThrough, settings.clickThrough ? { forward: true } : undefined);
+  for (const window of [cardWindow, pillWindow]) {
+    window.setAlwaysOnTop(top, 'floating');
+    window.setIgnoreMouseEvents(settings.clickThrough, settings.clickThrough ? { forward: true } : undefined);
+  }
 }
 
 function updateSettings(patch) {
@@ -205,9 +263,20 @@ function updateSettings(patch) {
   saveSettings(next);
   settings = next;
   if (previous.autoStart !== next.autoStart) setAutoStart(next.autoStart);
-  if (previous.windowMode !== next.windowMode) resizeToMode();
   if (previous.pinMode !== next.pinMode || previous.clickThrough !== next.clickThrough) applyWindowSettings();
+  if (previous.windowMode !== next.windowMode) {
+    const oldWindow = previous.windowMode === 'card' ? cardWindow : pillWindow;
+    moveWindow(activeWindow(), oldWindow.getBounds());
+    oldWindow.hide();
+    showWidget();
+    rememberPosition();
+  }
   if (previous.pollIntervalMinutes !== next.pollIntervalMinutes) schedulePoll();
+  if (previous.showQuota !== next.showQuota || previous.quotaSyncUrl !== next.quotaSyncUrl ||
+      previous.quotaSyncToken !== next.quotaSyncToken) {
+    quotaPush?.abort();
+    void refreshQuota();
+  }
   if (previous.proxyUrl !== next.proxyUrl) void refresh();
   sendSettings();
   if ([...targets].some((id) => previous.characterNames[id] !== next.characterNames[id])) sendSnapshot();
@@ -238,7 +307,8 @@ function toggleClickThrough() {
 function openSettings() {
   updateSettings({ windowMode: 'card', clickThrough: false });
   showWidget(true);
-  send('settings:open');
+  if (readyWindows.has(cardWindow)) cardWindow.webContents.send('settings:open');
+  else cardWindow.once('ready-to-show', () => cardWindow.webContents.send('settings:open'));
 }
 
 function rebuildTray() {
@@ -261,6 +331,7 @@ function rebuildTray() {
 
 function rememberPosition() {
   clearTimeout(positionTimer);
+  const widget = activeWindow();
   if (!widget || widget.isDestroyed()) return;
   const [x, y] = widget.getPosition();
   if (settings.position?.x === x && settings.position?.y === y) return;
@@ -273,19 +344,16 @@ function rememberPosition() {
   }
 }
 
-function createWidget() {
-  const size = dimensions[settings.windowMode];
-  const area = screen.getPrimaryDisplay().workArea;
-  const position = settings.position || {
-    x: area.x + area.width - size.width - 22,
-    y: area.y + area.height - size.height - 22
-  };
-  widget = new BrowserWindow({
-    ...fitBounds({ ...size, ...position }),
+function createWidget(view, position) {
+  const size = dimensions[view];
+  const widget = new BrowserWindow({
+    ...size,
+    ...fitPosition({ ...size, ...position }),
     title: 'ResetWatch',
     icon: iconPath,
     frame: false,
     transparent: true,
+    thickFrame: false,
     backgroundColor: '#00000000',
     resizable: false,
     maximizable: false,
@@ -301,23 +369,24 @@ function createWidget() {
     }
   });
 
-  applyWindowSettings();
   widget.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   widget.webContents.on('will-navigate', (event) => event.preventDefault());
   widget.on('move', () => {
+    if (widget !== activeWindow()) return;
     clearTimeout(positionTimer);
     positionTimer = setTimeout(rememberPosition, 350);
   });
   widget.on('close', (event) => {
-    rememberPosition();
     if (quitting) return;
     event.preventDefault();
-    widget.hide();
+    if (widget === activeWindow()) hideWidget();
   });
   widget.once('ready-to-show', () => {
-    if (!process.argv.includes('--hidden')) showWidget();
+    readyWindows.add(widget);
+    if (widget === activeWindow()) showActiveWindow();
   });
-  void widget.loadFile(rendererPath);
+  void widget.loadFile(rendererPath, { query: { view } });
+  return widget;
 }
 
 function openExternal(value) {
@@ -352,7 +421,50 @@ function schedulePoll() {
   if (!quitting) pollTimer = setTimeout(refresh, settings.pollIntervalMinutes * 60_000);
 }
 
+async function pushQuota(value) {
+  const { quotaSyncUrl, quotaSyncToken } = settings;
+  if (!quotaSyncUrl || !quotaSyncToken || typeof shared.sanitizeQuotaForSync !== 'function') return;
+  const controller = new AbortController();
+  quotaPush?.abort();
+  quotaPush = controller;
+  try {
+    const response = await net.fetch(quotaSyncUrl + '/api/quota', {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + quotaSyncToken },
+      body: JSON.stringify(shared.sanitizeQuotaForSync(value)),
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)])
+    });
+    await response.body?.cancel();
+    if (!response.ok) console.warn('ResetWatch quota sync HTTP status:', response.status);
+  } catch {
+    if (!controller.signal.aborted) console.warn('ResetWatch quota sync failed');
+  } finally {
+    if (quotaPush === controller) quotaPush = null;
+  }
+}
+
+function refreshQuota() {
+  if (quitting) return;
+  if (!settings.showQuota && !(settings.quotaSyncUrl && settings.quotaSyncToken)) {
+    quota = null;
+    send('quota:changed', quota);
+    return;
+  }
+  if (quotaRequest) return quotaRequest;
+  quotaRequest = readLocalQuotas(shared, quotaBins).then((next) => {
+    if (quitting || (!settings.showQuota && !(settings.quotaSyncUrl && settings.quotaSyncToken))) return;
+    quota = next;
+    send('quota:changed', quota);
+    void pushQuota(quota);
+  }).catch(() => {
+    console.warn('ResetWatch local quota refresh failed');
+  }).finally(() => { quotaRequest = null; });
+  return quotaRequest;
+}
+
 function refresh() {
+  void refreshQuota();
   const proxyUrl = settings.proxyUrl;
   if (latestRequest?.proxyUrl === proxyUrl) return latestRequest.promise;
   clearTimeout(pollTimer);
@@ -420,25 +532,31 @@ function resetAvatar(target) {
 }
 
 function registerIpc() {
+  const senderView = {
+    card: rendererUrl + '?view=card',
+    pill: rendererUrl + '?view=pill'
+  };
   const handle = (channel, handler) => ipcMain.handle(channel, (event, ...args) => {
-    if (event.sender !== widget.webContents || event.senderFrame?.url !== rendererUrl) {
+    const view = event.sender === cardWindow?.webContents ? 'card'
+      : event.sender === pillWindow?.webContents ? 'pill' : null;
+    if (!view || event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== senderView[view]) {
       throw new Error('无法识别请求窗口。');
     }
     return handler(...args);
   });
-  handle('state:get', () => ({ settings: clientSettings(), ...clientSnapshot() }));
+  handle('state:get', () => ({ settings: clientSettings(), quota, ...clientSnapshot() }));
   handle('snapshot:refresh', refresh);
   handle('settings:update', updateSettings);
   handle('window:mode', (windowMode) => updateSettings({ windowMode }));
-  handle('window:resize', resizeToMode);
-  handle('window:hide', () => { rememberPosition(); widget.hide(); });
+  handle('window:resize', resizeCard);
+  handle('window:hide', hideWidget);
   handle('window:pin', togglePin);
   handle('window:clickThrough', toggleClickThrough);
   handle('link:open', openExternal);
   handle('avatar:reset', resetAvatar);
   handle('avatar:pick', async (target) => {
     if (!targets.has(target)) throw new Error('未知角色。');
-    const response = await dialog.showOpenDialog(widget, {
+    const response = await dialog.showOpenDialog(cardWindow, {
       properties: ['openFile'],
       filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }]
     });
@@ -475,11 +593,12 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.setName('ResetWatch');
   app.setAppUserModelId(appId);
-  app.on('second-instance', () => { if (widget) showWidget(true); });
+  app.on('second-instance', () => { if (cardWindow && pillWindow) showWidget(true); });
   app.on('before-quit', () => {
     quitting = true;
     clearTimeout(pollTimer);
-    rememberPosition();
+    quotaPush?.abort();
+    if (settings) rememberPosition();
     globalShortcut.unregisterAll();
   });
   app.whenReady().then(async () => {
@@ -489,14 +608,22 @@ if (!app.requestSingleInstanceLock()) {
     shared = await import(pathToFileURL(sharedEntry).href);
     loadSettings();
     registerIpc();
-    createWidget();
+    const size = dimensions[settings.windowMode];
+    const area = screen.getPrimaryDisplay().workArea;
+    const position = settings.position || {
+      x: area.x + area.width - size.width - 22,
+      y: area.y + area.height - size.height - 22
+    };
+    cardWindow = createWidget('card', position);
+    pillWindow = createWidget('pill', position);
+    applyWindowSettings();
     tray = new Tray(path.join(__dirname, 'assets', 'icons', 'tray-icon.png'));
     tray.setToolTip('ResetWatch');
     tray.on('click', () => showWidget(true));
     shortcutRegistered = globalShortcut.register('Ctrl+Shift+L', runAction(toggleClickThrough));
     rebuildTray();
-    screen.on('display-metrics-changed', () => resizeToMode(widget.getBounds().height));
-    screen.on('display-removed', () => resizeToMode(widget.getBounds().height));
+    screen.on('display-metrics-changed', syncWindowPositions);
+    screen.on('display-removed', syncWindowPositions);
     void refresh();
   });
 }

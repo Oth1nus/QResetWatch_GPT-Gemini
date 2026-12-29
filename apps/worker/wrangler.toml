@@ -1,3 +1,11 @@
 name = "resetwatch-worker"
 compatibility_date = "2025-01-01"
 main = "src/worker.js"
+
+# Optional persistent storage. Without KV, quota data lasts for the Worker isolate's lifetime.
+# [[kv_namespaces]]
+# binding = "QUOTA_KV"
+# id = "<your-kv-namespace-id>"
+
+# Enable quota uploads and require authentication for reads with:
+# npx wrangler secret put QUOTA_SYNC_SECRET

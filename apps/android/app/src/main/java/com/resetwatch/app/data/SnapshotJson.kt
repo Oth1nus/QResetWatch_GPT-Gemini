@@ -5,6 +5,54 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
+internal fun parseQuotaSnapshot(root: JSONObject) = QuotaSnapshot(
+    fetchedAt = root.instant("fetchedAt") ?: throw JSONException("Quota snapshot missing fetchedAt"),
+    codex = root.optJSONObject("codex")?.toAgentQuota(),
+    agy = root.optJSONObject("agy")?.toAgentQuota(),
+)
+
+private fun JSONObject.toAgentQuota() = AgentQuota(
+    available = optBoolean("available", string("status") == "ok"),
+    status = string("status"),
+    planType = string("planType"),
+    fiveHour = optJSONObject("fiveHour")?.toQuotaWindow(),
+    weekly = optJSONObject("weekly")?.toQuotaWindow(),
+)
+
+private fun JSONObject.toQuotaWindow(): QuotaWindow? {
+    val remaining = percent("remainingPercent") ?: return null
+    val minutes = number("windowMinutes")
+        ?.takeIf { it in 1.0..Int.MAX_VALUE.toDouble() && it % 1 == 0.0 }?.toInt()
+    return QuotaWindow(
+        remainingPercent = remaining,
+        usedPercent = percent("usedPercent"),
+        windowMinutes = minutes,
+        resetsAt = instant("resetsAt"),
+        resetCountdown = string("resetCountdown"),
+    )
+}
+
+private fun JSONObject.percent(key: String) = number(key)?.takeIf { it in 0.0..100.0 }
+
+internal fun QuotaSnapshot.toJson() = JSONObject()
+    .put("fetchedAt", fetchedAt.toString())
+    .put("codex", codex?.toJson())
+    .put("agy", agy?.toJson())
+
+private fun AgentQuota.toJson() = JSONObject()
+    .put("available", available)
+    .put("status", status)
+    .put("planType", planType)
+    .put("fiveHour", fiveHour?.toJson())
+    .put("weekly", weekly?.toJson())
+
+private fun QuotaWindow.toJson() = JSONObject()
+    .put("remainingPercent", remainingPercent)
+    .put("usedPercent", usedPercent)
+    .put("windowMinutes", windowMinutes)
+    .put("resetsAt", resetsAt?.toString())
+    .put("resetCountdown", resetCountdown)
+
 internal fun parseProxySnapshot(root: JSONObject): UnifiedSnapshot {
     val fetchedAt = root.instant("fetchedAt") ?: throw JSONException("Proxy snapshot missing fetchedAt")
     fun target(id: String, platform: ResetTarget): TargetStatus? {
