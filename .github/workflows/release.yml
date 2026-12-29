@@ -45,8 +45,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+      - uses: android-actions/setup-android@v3
       - name: Install Android SDK 35
-        run: sdkmanager 'platforms;android-35' 'build-tools;34.0.0'
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          yes | sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
       - name: Test and build Android APK
         working-directory: apps/android
         run: gradle :app:testDebugUnitTest :app:assembleDebug
@@ -70,6 +73,8 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           target_commitish: ${{ github.sha }}
-          files: release-assets/**/*
+          files: |
+            release-assets/windows-portable/*.exe
+            release-assets/android-apk/*.apk
           fail_on_unmatched_files: true
           generate_release_notes: true
