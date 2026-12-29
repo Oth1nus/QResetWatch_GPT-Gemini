@@ -21,6 +21,7 @@ const defaults = {
   position: null,
   skinPack: 'pack1-chibi',
   opacity: 100,
+  scale: 100,
   pollIntervalMinutes: 3,
   characterNames: { codex: 'GPT', agy: 'Gemini' },
   proxyUrl: '',
@@ -85,6 +86,7 @@ function settingPatch(patch) {
     if (typeof patch[key] === 'boolean') result[key] = patch[key];
   }
   if (Number.isFinite(patch.opacity)) result.opacity = Math.min(100, Math.max(65, Math.round(patch.opacity)));
+  if (Number.isFinite(patch.scale)) result.scale = Math.min(135, Math.max(75, Math.round(patch.scale)));
   if (Number.isFinite(patch.pollIntervalMinutes)) {
     result.pollIntervalMinutes = Math.min(1440, Math.max(1, Math.round(patch.pollIntervalMinutes)));
   }
@@ -209,10 +211,44 @@ function activeWindow() {
   return settings.windowMode === 'card' ? cardWindow : pillWindow;
 }
 
+function scaledSize(view, scale = settings?.scale ?? 100) {
+  if (view === 'panel') return panelSize;
+  const base = dimensions[view];
+  const factor = scale / 100;
+  return { width: Math.round(base.width * factor), height: Math.round(base.height * factor) };
+}
+
+function viewOfWindow(window) {
+  return window === cardWindow ? 'card' : window === pillWindow ? 'pill' : 'panel';
+}
+
+function placeWindow(window, x, y, size = scaledSize(viewOfWindow(window))) {
+  const nx = Math.round(x);
+  const ny = Math.round(y);
+  window.setBounds({ x: nx, y: ny, width: size.width, height: size.height });
+}
+
+function applyScale(scale = settings.scale) {
+  const factor = scale / 100;
+  for (const [view, window] of [['card', cardWindow], ['pill', pillWindow]]) {
+    if (!window || window.isDestroyed()) continue;
+    const size = scaledSize(view, scale);
+    const [curX, curY] = window.getPosition();
+    const pos = fitPosition({ ...size, x: curX, y: curY });
+    window.setMinimumSize(1, 1);
+    window.setMaximumSize(4000, 4000);
+    window.webContents.setZoomFactor(factor);
+    placeWindow(window, pos.x, pos.y, size);
+    window.setMinimumSize(size.width, size.height);
+    window.setMaximumSize(size.width, size.height);
+  }
+}
+
 function moveWindow(window, { x, y }) {
-  const current = window.getBounds();
-  const next = fitPosition({ ...current, x, y });
-  if (current.x !== next.x || current.y !== next.y) window.setPosition(next.x, next.y);
+  const size = scaledSize(viewOfWindow(window));
+  const [curX, curY] = window.getPosition();
+  const next = fitPosition({ ...size, x, y });
+  if (curX !== next.x || curY !== next.y) placeWindow(window, next.x, next.y, size);
 }
 
 function syncWindowPositions() {
@@ -259,6 +295,7 @@ function updateSettings(patch) {
   if (previous.windowMode !== next.windowMode) activeDrag = null;
   settings = next;
   if (previous.autoStart !== next.autoStart) setAutoStart(next.autoStart);
+  if (previous.scale !== next.scale) applyScale(next.scale);
   if (previous.pinMode !== next.pinMode || previous.clickThrough !== next.clickThrough) applyWindowSettings();
   if (previous.windowMode !== next.windowMode) {
     const oldWindow = previous.windowMode === 'card' ? cardWindow : pillWindow;
@@ -344,21 +381,30 @@ function rememberPosition() {
 function startDrag(window) {
   if (window !== activeWindow() || !widgetVisible || settings.clickThrough) return;
   clearTimeout(positionTimer);
-  activeDrag = { window, startCursor: screen.getCursorScreenPoint(), startPos: window.getPosition() };
+  const pos = window.getPosition();
+  activeDrag = {
+    window,
+    size: scaledSize(viewOfWindow(window)),
+    startCursor: screen.getCursorScreenPoint(),
+    startPos: pos,
+    lastPos: pos
+  };
 }
 
 function moveDrag(window) {
   if (activeDrag?.window !== window) return;
-  const { startCursor, startPos } = activeDrag;
+  const { size, startCursor, startPos, lastPos } = activeDrag;
   const cursor = screen.getCursorScreenPoint();
   const area = screen.getDisplayNearestPoint(cursor).workArea;
-  const bounds = window.getBounds();
   const { x, y } = fitPosition({
-    ...bounds,
+    ...size,
     x: startPos[0] + cursor.x - startCursor.x,
     y: startPos[1] + cursor.y - startCursor.y
   }, area);
-  if (bounds.x !== x || bounds.y !== y) window.setPosition(x, y);
+  if (lastPos[0] !== x || lastPos[1] !== y) {
+    activeDrag.lastPos = [x, y];
+    placeWindow(window, x, y, size);
+  }
 }
 
 function endDrag(window) {
@@ -383,9 +429,13 @@ function loadView(window, view) {
 }
 
 function createWidget(view, position) {
-  const size = dimensions[view];
+  const size = scaledSize(view);
   const widget = new BrowserWindow({
     ...size,
+    minWidth: size.width,
+    minHeight: size.height,
+    maxWidth: size.width,
+    maxHeight: size.height,
     ...fitPosition({ ...size, ...position }),
     title: '',
     icon: iconPath,
@@ -417,8 +467,12 @@ function createWidget(view, position) {
     if (widget === activeWindow()) hideWidget();
   });
   widget.once('ready-to-show', () => {
+    widget.webContents.setZoomFactor(settings.scale / 100);
     readyWindows.add(widget);
     if (widget === activeWindow()) showActiveWindow();
+  });
+  widget.webContents.on('did-finish-load', () => {
+    widget.webContents.setZoomFactor(settings.scale / 100);
   });
   loadView(widget, view);
   return widget;
@@ -442,12 +496,13 @@ function openPanel(tab, fromPanel = false) {
     return;
   }
   if (!fromPanel) {
-    const card = cardWindow.getBounds();
+    const [cardX, cardY] = cardWindow.getPosition();
+    const card = { x: cardX, y: cardY, ...scaledSize('card') };
     const area = screen.getDisplayMatching(card).workArea;
     const left = card.x - panelSize.width - 10;
     const x = left >= area.x ? left : card.x + card.width + 10;
     const position = fitPosition({ ...panelSize, x, y: card.y }, area);
-    panelWindow.setPosition(position.x, position.y);
+    placeWindow(panelWindow, position.x, position.y, panelSize);
   }
   currentPanelTab = tab;
   showPanel();
@@ -660,11 +715,19 @@ function registerIpc() {
   for (const [channel, drag] of [['dragStart', startDrag], ['dragMove', moveDrag], ['dragEnd', endDrag]]) {
     handleFromView('window:' + channel, ['card', 'pill'], (view) => drag(view === 'card' ? cardWindow : pillWindow));
   }
+  handleFromView('window:raise', ['card', 'pill'], (view) => {
+    const win = view === 'card' ? cardWindow : pillWindow;
+    if (win && !win.isDestroyed()) win.moveTop();
+  });
   handleFromView('panel:open', ['card', 'panel'], (view, tab) => openPanel(tab, view === 'panel'));
   handle('panel:close', closePanel, ['panel']);
   handle('opacity:preview', (opacity) => {
     const preview = settingPatch({ opacity }).opacity;
     if (currentPanelTab === 'settings' && preview !== undefined) send('opacity:preview', preview);
+  }, ['panel']);
+  handle('scale:preview', (scale) => {
+    const preview = settingPatch({ scale }).scale;
+    if (currentPanelTab === 'settings' && preview !== undefined) applyScale(preview);
   }, ['panel']);
   handle('window:hide', hideWidget);
   handle('window:pin', togglePin);
@@ -728,7 +791,7 @@ if (!app.requestSingleInstanceLock()) {
     shared = await import(pathToFileURL(sharedEntry).href);
     loadSettings();
     registerIpc();
-    const size = dimensions[settings.windowMode];
+    const size = scaledSize(settings.windowMode);
     const area = screen.getPrimaryDisplay().workArea;
     const position = settings.position || {
       x: area.x + area.width - size.width - 22,

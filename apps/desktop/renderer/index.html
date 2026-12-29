@@ -93,6 +93,12 @@
         </section>
         <section class="settings-group" aria-labelledby="system-heading">
           <h3 id="system-heading">外观与系统</h3>
+          <label class="setting" for="scale">挂件大小 <input id="scale" type="range" min="75" max="135" step="1" value="100"><output id="scale-value" for="scale">100%</output></label>
+          <div class="presets" role="group" aria-label="预设挂件大小">
+            <button type="button" data-scale="85" aria-pressed="false">小 85%</button>
+            <button type="button" data-scale="100" aria-pressed="true">标准 100%</button>
+            <button type="button" data-scale="115" aria-pressed="false">大 115%</button>
+          </div>
           <label class="setting" for="opacity">挂件透明度 <input id="opacity" type="range" min="65" max="100" value="100"><output id="opacity-value" for="opacity">100%</output></label>
           <label class="toggle"><input id="notifications" type="checkbox"> 重置时显示 Windows 通知</label>
           <label class="toggle"><input id="auto-start" type="checkbox"> 开机自启动</label>

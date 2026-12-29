@@ -378,6 +378,12 @@ function renderSettings(next) {
     byId('opacity').value = next.opacity;
     applyOpacity(next.opacity);
   }
+  const scale = Number.isFinite(next.scale) ? next.scale : 100;
+  byId('scale').value = scale;
+  byId('scale-value').textContent = scale + '%';
+  for (const button of document.querySelectorAll('[data-scale]')) {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.scale) === scale));
+  }
   if (previous.pollIntervalMinutes !== next.pollIntervalMinutes) {
     byId('poll-interval').value = next.pollIntervalMinutes;
     setPollError('');
@@ -481,7 +487,12 @@ byId('expand').addEventListener('click', run(() => api.setWindowMode('card')));
 byId('pill-view').addEventListener('dblclick', run(() => api.setWindowMode('card')));
 byId('refresh').addEventListener('click', run(api.refresh));
 byId('hide').addEventListener('click', run(api.minimizeToTray));
-if (!isPanel) attachPointerDrag(currentView === 'card' ? document.querySelector('.heading') : byId('pill-view'));
+if (!isPanel) {
+  document.addEventListener('pointerdown', (event) => {
+    if (event.button === 0) void api.raiseWindow().catch(() => {});
+  }, true);
+  attachPointerDrag(currentView === 'card' ? document.querySelector('.heading') : byId('pill-view'));
+}
 byId('panel-close').addEventListener('click', run(api.closePanel));
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && isPanel) run(api.closePanel)();
@@ -509,6 +520,18 @@ document.querySelectorAll('[data-pick]').forEach((button) => {
 document.querySelectorAll('[data-reset]').forEach((button) => {
   button.addEventListener('click', run(() => api.resetCustomAvatar(button.dataset.reset)));
 });
+byId('scale').addEventListener('input', run(() => {
+  const value = Number(byId('scale').value);
+  byId('scale-value').textContent = value + '%';
+  for (const button of document.querySelectorAll('[data-scale]')) {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.scale) === value));
+  }
+  return api.previewScale(value);
+}));
+byId('scale').addEventListener('change', run(() => api.updateSettings({ scale: Number(byId('scale').value) })));
+for (const button of document.querySelectorAll('[data-scale]')) {
+  button.addEventListener('click', run(() => api.updateSettings({ scale: Number(button.dataset.scale) })));
+}
 byId('opacity').addEventListener('input', run(() => {
   const value = Number(byId('opacity').value);
   applyOpacity(value);
